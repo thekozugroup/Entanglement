@@ -1916,6 +1916,7 @@ version = "0.1.0"
 dependencies = [
  "entangle-types",
  "hex",
+ "if-addrs",
  "mdns-sd",
  "parking_lot",
  "tempfile",

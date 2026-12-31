@@ -552,7 +552,9 @@ async fn tailnet_round(
 async fn browse_lan(peer: PeerId, store: &PeerStore) -> Result<PeerDirectory, String> {
     use entangle_mesh_local::{Discovery, DiscoveryConfig, DiscoveryEvent};
     use tokio::sync::broadcast::error::RecvError;
-    let discovery = Discovery::new(DiscoveryConfig::default()).map_err(|e| e.to_string())?;
+    let discovery = Discovery::new(DiscoveryConfig::default())
+        .map_err(|e| e.to_string())?
+        .with_known_peers(move |seen| *seen == peer);
     let mut events = discovery.subscribe();
     discovery.spawn_browser().map_err(|e| e.to_string())?;
     let found = tokio::time::timeout(LAN_BROWSE, async {

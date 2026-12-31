@@ -87,6 +87,7 @@ fn sample_report() -> DiagMeshResult {
         untrusted_sightings: 0,
         probed: true,
         peer_store_error: None,
+        mdns_name_contested: false,
     }
 }
 

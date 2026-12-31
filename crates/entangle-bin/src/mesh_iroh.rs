@@ -26,7 +26,7 @@ use std::time::Duration;
 use entangle_mesh_iroh::{
     MeshIroh, MeshIrohConfig, MeshTransport, PeerAdmission, ALPN_SCHEDULER, ALPN_STREAM,
 };
-use entangle_mesh_local::Discovery;
+use entangle_mesh_local::{Discovery, DiscoveryError};
 use entangle_peers::PeerStore;
 use entangle_scheduler::transport::iroh_links;
 use entangle_scheduler::{PeerDirectory, TransportKind, TransportRouter};
@@ -297,19 +297,61 @@ impl IrohServer {
     }
 }
 
-/// Keep the mDNS announcement in step with `endpoint`: its key and address
+/// The key and the sockets of a running endpoint, as mDNS announces them.
+fn announced(endpoint: Option<&Arc<MeshIroh>>) -> Option<([u8; 32], Vec<SocketAddr>)> {
+    let endpoint = endpoint?;
+    Some((endpoint.local_public_key(), endpoint.local_addrs()))
+}
+
+/// Announce this node with `endpoint` if that runs already. A record without
+/// it that is replaced at once can lose the node its mDNS name: on a host with
+/// two adapters on one LAN each adapter sees what the other one sends, and the
+/// old and the new record contradict each other.
+pub fn start_announcing(
+    discovery: &Discovery,
+    endpoint: &Slot<Arc<MeshIroh>>,
+) -> Result<(), DiscoveryError> {
+    discovery.set_bound_transport(announced(endpoint.get().as_ref()))?;
+    discovery.start_announcing()
+}
+
+/// Keep the mDNS announcement in step with `endpoint`: its key and addresses
 /// while it runs, neither while it does not.
 pub async fn announce_endpoint(discovery: Arc<Discovery>, endpoint: Slot<Arc<MeshIroh>>) {
-    let mut changes = endpoint.subscribe();
+    follow(&endpoint, |running| {
+        discovery.set_bound_transport(announced(running))
+    })
+    .await;
+}
+
+/// Call `announce` with what runs now and after each change. A call that
+/// failed is repeated after a growing pause ([`Backoff`]).
+async fn follow<T: Clone>(
+    slot: &Slot<T>,
+    mut announce: impl FnMut(Option<&T>) -> Result<(), DiscoveryError>,
+) {
+    let mut changes = slot.subscribe();
+    let mut backoff = Backoff::default();
     loop {
-        let bound = changes.borrow_and_update().as_ref().and_then(|t| {
-            let socket = t.local_addrs().into_iter().next()?;
-            Some((t.local_public_key(), socket))
-        });
-        if let Err(e) = discovery.set_bound_transport(bound) {
-            tracing::warn!(error = %e, "mDNS: announcing the mesh endpoint failed");
-        }
-        if changes.changed().await.is_err() {
+        let running = changes.borrow_and_update().clone();
+        let changed = match announce(running.as_ref()) {
+            Ok(()) => {
+                backoff = Backoff::default();
+                changes.changed().await
+            }
+            Err(e) => {
+                let pause = backoff.failed();
+                tracing::warn!(
+                    error = %e,
+                    retry_in_s = pause.as_secs(),
+                    "mDNS: announcing the mesh endpoint failed"
+                );
+                tokio::time::timeout(pause, changes.changed())
+                    .await
+                    .unwrap_or(Ok(()))
+            }
+        };
+        if changed.is_err() {
             return;
         }
     }
@@ -318,6 +360,56 @@ pub async fn announce_endpoint(discovery: Arc<Discovery>, endpoint: Slot<Arc<Mes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_running_endpoint_is_in_the_first_announcement() {
+        use entangle_mesh_local::DiscoveryConfig;
+        // Sandboxed CI may not allow the mDNS daemon to start.
+        let Some(discovery) = Discovery::new(DiscoveryConfig::default())
+            .and_then(|d| d.with_service_type("_ent-t-first._udp.local."))
+            .ok()
+            .map(Arc::new)
+        else {
+            return;
+        };
+        let config = SchedulerConfig {
+            bind: "127.0.0.1:0".into(),
+            ..SchedulerConfig::default()
+        };
+        let endpoint = start_endpoint(&config, &IdentityKeyPair::generate(), None, false)
+            .await
+            .unwrap();
+        let slot = Slot::from(endpoint);
+        start_announcing(&discovery, &slot).unwrap();
+        let follow = announce_endpoint(discovery.clone(), slot.clone());
+        assert!(tokio::time::timeout(Duration::from_millis(100), follow)
+            .await
+            .is_err());
+        assert_eq!(
+            discovery.registrations(),
+            1,
+            "registered once, with its port"
+        );
+        discovery.shutdown().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_announcement_is_repeated_until_it_succeeds() {
+        let slot = Slot::from(7);
+        let started = Instant::now();
+        let mut calls = Vec::new();
+        let follow = follow(&slot, |running| {
+            calls.push((running.copied(), started.elapsed().as_secs()));
+            match calls.len() {
+                3 => Ok(()),
+                _ => Err(DiscoveryError::Mdns("try again".into())),
+            }
+        });
+        assert!(tokio::time::timeout(Duration::from_secs(60), follow)
+            .await
+            .is_err());
+        assert_eq!(calls, [(Some(7), 0), (Some(7), 2), (Some(7), 6)]);
+    }
 
     #[test]
     fn the_pause_between_attempts_grows_to_five_minutes() {

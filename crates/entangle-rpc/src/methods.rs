@@ -458,6 +458,10 @@ pub struct DiagMeshResult {
     /// mDNS sightings of peers that are *not* trusted.
     #[serde(default)]
     pub untrusted_sightings: usize,
+    /// Another host on the LAN holds this node's mDNS name, so no peer finds
+    /// this node over `mesh.local`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mdns_name_contested: bool,
     /// Whether `probe` was requested.
     #[serde(default)]
     pub probed: bool,

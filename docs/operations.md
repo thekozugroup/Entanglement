@@ -1834,6 +1834,16 @@ paths over the tailnet session (`entangle/scheduler/1` selected on it), and an
 mDNS sighting that advertises a key and mesh port over the LAN path; other
 sightings are passive and have no round trip.
 
+`sighted N s ago` is the time since the daemon last read the peer's record in
+full. It does so when the record changes and otherwise every 5 minutes, so a
+peer that is present shows up to about 5 minutes. A peer that stopped
+announcing is not listed. The same holds for `last_seen_secs_ago` in
+`mesh/peers`.
+
+A line `another host on the LAN answers for this node's mDNS name`
+(`mdns_name_contested` in the JSON) means that no peer finds this node over
+`mesh.local` at the moment (§20, "What `mesh.local` accepts").
+
 ---
 
 ### 14d. `entangle logs`
@@ -2717,7 +2727,7 @@ about that peer.
 
 | Transport | Running when | Candidate for a peer when |
 |---|---|---|
-| `local` | `"local"` in `[mesh] transports`, and at least one peer is trusted (or `"iroh"` is listed too) | its mDNS sighting advertises its key and mesh port (a daemon with `"iroh"` alone does not announce on the LAN, so it is never a `local` candidate) and it is trusted in `peers.toml`. Dialled to the LAN addresses only. |
+| `local` | `"local"` in `[mesh] transports`, and at least one peer is trusted (or `"iroh"` is listed too) | its mDNS sighting advertises its key and mesh port (a daemon with `"iroh"` alone does not announce on the LAN, so it is never a `local` candidate) and it is trusted in `peers.toml`. Dialled only at addresses of the LAN or of a private range (see "What `mesh.local` accepts"). |
 | `tailscale` | §10 (`[mesh.tailscale] enabled = true` and `"tailscale"` in `transports`) | the last discovery round found it on the tailnet **and** the tailnet is `active`. |
 | `iroh` | `"iroh"` in `transports` | its long address is in `[scheduler] peers` and it is trusted. Several entries with the same key are several addresses of one peer; a dial tries all of them. |
 
@@ -2815,19 +2825,25 @@ reach someone else.
 
 ### What `mesh.local` advertises
 
-The daemon announces the socket the scheduler endpoint is bound to
-(`[scheduler] bind`): its port, and
+The daemon announces every socket the scheduler endpoint is bound to
+(`[scheduler] bind`): the port, and
 
-* for a concrete address (`bind = "192.168.1.10:0"`), that address alone;
+* for a concrete address (`bind = "192.168.1.10:0"`), that address alone, while
+  an interface has it;
 * for a wildcard (`0.0.0.0`, the default, or `[::]`), the addresses of all
   interfaces of that family. Each interface carries only the addresses of its
   own subnet, and the daemon follows interfaces and addresses that come and go
   (checked every 5 seconds). No default route is needed.
 
+A record has one port. Sockets on another port than the first one are not
+announced, with a warning in the log. If the mDNS library does not take a new
+record, the daemon logs a warning and tries again after 2 s, then after twice as
+long each time, at most 5 minutes.
+
 While the endpoint does not run (`"local"` without `"iroh"`, and no trusted
 peer), the daemon still announces itself, on the IPv4 interface addresses, with
 nothing to dial. The pairing listener of `entangle pair` announces its bound
-socket by the same rules.
+sockets by the same rules.
 
 Not covered: point-to-point interfaces (most VPN tunnels) are not announced
 on, so peers reachable only over such a tunnel need `mesh.tailscale` or a
@@ -2841,16 +2857,50 @@ limit of the daemon's cgroups if that is lower (a container limit, systemd
 ### What `mesh.local` accepts
 
 A record is rejected, and the last good one for that peer kept, when its
-instance name is not its `peer_id`, its `public_key` is not the key of that
-`peer_id`, its `mesh_port` is not a port, or none of its addresses can be
-dialled. Unspecified, multicast, broadcast and IPv6 link-local addresses are
-never dialled, loopback addresses only when a record has no other, and at
-most 16 addresses per peer (IPv4 first).
+instance name is not exactly its `peer_id`, its `public_key` is not the key of
+that `peer_id`, or its `mesh_port` is not a port. The daemon logs one warning a
+minute about rejected records, with their number.
+
+Of the addresses in a record the daemon dials at most 16, and only
+
+* addresses in a network of the interface the record came in on, which come
+  first;
+* other addresses in a private range (`10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7`), for LANs that are joined by a
+  router with an mDNS repeater;
+* a loopback address that came in on the loopback interface, if the record has no
+  other.
+
+Unspecified, multicast, broadcast and IPv6 link-local addresses are never
+dialled. A peer behind a repeater that has only public addresses needs an entry
+in `[scheduler] peers`.
+
+**How long a sighting lasts.** Every 5 minutes the daemon forgets what it heard
+and asks the LAN again. A peer that does not answer within 20 s is removed, also
+if its record claimed to be valid for longer. The daemon asks sooner, but at most
+every 30 s, when a trusted peer or observer says goodbye, is announced at
+entirely different addresses, or when a listed peer is announced without an
+address that can be dialled.
+
+**Unknown peers.** The daemon keeps the sightings of all peers in `peers.toml`
+that are not revoked, and of at most 256 others. Further ones are left out, with
+a warning in the log. A peer that was left out and is paired then is found within
+about 30 s.
 
 mDNS is not authenticated. A host on the LAN can still announce or withdraw a
-record under another peer's id; the dial then fails on the key check. Two
-announcers with one identity (a copied `~/.entangle` directory) conflict: mDNS
-renames one to `<peer-id> (2)`, and that one is ignored.
+record under another peer's id; the dial then fails on the key check. One such
+packet hides a peer of `peers.toml` for at most about 30 s. Everything else it
+claims lasts until the daemon asks the LAN again. A host that keeps sending such
+packets has an effect for as long as it does.
+
+An mDNS name belongs to one announcer. If another host answers for this node's
+name when the node announces itself (a copied `~/.entangle` directory, or a host
+that does so on purpose), the node withdraws its record, logs a warning and tries
+again after 5 s, then after twice as long each time, at most 5 minutes. No peer
+finds it over `mesh.local` until then. The attempts do not affect the record of
+the other host. The name counts as taken back once the node has announced it for
+3 s. `entangle pair --print-code` does the same for the device it announces; if
+the other device does not find it, use the printed direct address.
 
 ### The order
 

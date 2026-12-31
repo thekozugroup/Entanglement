@@ -1,10 +1,12 @@
 //! mDNS service registration and browsing for the `mesh.local` transport.
 
 use crate::{
+    announce::Announcer,
     errors::DiscoveryError,
+    nets::{is_private, LocalNets},
     peer::{HardwareAdvert, LocalPeer, PeerSeen, TransportAdvert},
 };
-use entangle_types::peer_id::PeerId;
+use entangle_types::{peer_id::PeerId, text::clean_text};
 use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -14,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 /// mDNS-SD service type for Entanglement daemons.
@@ -49,6 +52,28 @@ const MAX_LABEL_LEN: usize = 128;
 const MAX_HOSTNAME_LEN: usize = 63;
 /// Most addresses kept from one record, and so dialled for one peer.
 const MAX_ADDRESSES: usize = 16;
+/// Most sightings kept of peers this node does not know (see
+/// [`Discovery::with_known_peers`]). Anybody on the LAN can make up any number
+/// of them.
+const MAX_STRANGERS: usize = 256;
+/// The time between two restarts of the browse. The mDNS library reports a
+/// record only when it changes and keeps it for as long as the sender asked,
+/// up to 136 years. A restart empties its cache and asks the LAN again, which
+/// limits how long a record of a node that is gone, or a forged one, counts.
+const RESTART_INTERVAL: Duration = Duration::from_secs(300);
+/// The same after something that a restart can clear up: a known peer was
+/// withdrawn or moved to other addresses, or a peer was refused because the
+/// table was full.
+const RESTART_SOON: Duration = Duration::from_secs(30);
+/// The same after [`MANY_EVENTS`], which only a flood of records causes.
+const RESTART_FLOODED: Duration = Duration::from_secs(5);
+/// See [`RESTART_FLOODED`]. Bounds what the library's cache holds.
+const MANY_EVENTS: usize = 4096;
+/// How long a peer has to answer after a restart before its sighting ends. The
+/// library asks at 0, 1, 3, 7 and 15 s.
+const CONFIRM_WITHIN: Duration = Duration::from_secs(20);
+/// Least time between two warnings about records that were not accepted.
+const WARN_INTERVAL: Duration = Duration::from_secs(60);
 /// How long [`Discovery::shutdown`] waits for the goodbye to be sent.
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -57,9 +82,11 @@ const GOODBYE_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum DiscoveryEvent {
     /// A new peer appeared on the network.
     PeerAppeared(PeerSeen),
-    /// An already-known peer re-announced (addresses or metadata changed).
+    /// An already-known peer re-announced: its addresses or metadata changed,
+    /// or it answered when the daemon asked the LAN again.
     PeerUpdated(PeerSeen),
-    /// A peer sent a goodbye or its TTL expired, or browsing stopped.
+    /// A peer sent a goodbye, its TTL expired, or it did not answer when the
+    /// daemon asked the LAN again; or browsing stopped.
     PeerDisappeared {
         /// Identifier of the departing peer.
         peer_id: PeerId,
@@ -96,20 +123,34 @@ impl Default for DiscoveryConfig {
     }
 }
 
-/// A dialable transport and the address its socket is bound to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A dialable transport and the addresses its sockets are bound to.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Endpoint {
     advert: TransportAdvert,
-    /// A wildcard stands for every interface address of its family.
-    bound_ip: IpAddr,
+    /// Sorted. A wildcard stands for every interface address of its family.
+    bound_ips: Vec<IpAddr>,
 }
 
 impl Endpoint {
-    fn bound(public_key: [u8; 32], socket: SocketAddr) -> Self {
-        Self {
-            advert: TransportAdvert::new(public_key, socket.port()),
-            bound_ip: socket.ip(),
+    /// `None` without a socket. See [`Discovery::with_bound_transport`].
+    fn bound(public_key: [u8; 32], sockets: &[SocketAddr]) -> Option<Self> {
+        let port = sockets.first()?.port();
+        let (announced, left_out): (Vec<SocketAddr>, Vec<SocketAddr>) =
+            sockets.iter().partition(|socket| socket.port() == port);
+        if !left_out.is_empty() {
+            warn!(
+                port,
+                ?left_out,
+                "mDNS announces one port, so the sockets on other ports are not announced"
+            );
         }
+        let mut bound_ips: Vec<IpAddr> = announced.iter().map(SocketAddr::ip).collect();
+        bound_ips.sort_unstable();
+        bound_ips.dedup();
+        Some(Self {
+            advert: TransportAdvert::new(public_key, port),
+            bound_ips,
+        })
     }
 }
 
@@ -128,6 +169,8 @@ pub struct Discovery {
     service_type: String,
     /// Dialable transport advertisement, when the caller attached one.
     endpoint: Mutex<Option<Endpoint>>,
+    /// Keeps the registered record under this node's name.
+    announcer: Arc<Announcer>,
     /// Set once [`Discovery::start_announcing`] has registered the service, so
     /// a second call is rejected instead of double-registering.
     announcing: AtomicBool,
@@ -150,6 +193,7 @@ impl Discovery {
             sender,
             sightings: Arc::default(),
             local: config.local,
+            announcer: Arc::new(Announcer::new(format!("{instance_name}.{SERVICE_TYPE}"))),
             instance_name,
             service_type: SERVICE_TYPE.to_string(),
             endpoint: Mutex::new(None),
@@ -181,8 +225,30 @@ impl Discovery {
                 "malformed mDNS service type: {service_type}"
             )));
         }
+        self.announcer = Arc::new(Announcer::new(format!(
+            "{}.{service_type}",
+            self.instance_name
+        )));
         self.service_type = service_type;
         Ok(self)
+    }
+
+    /// Always keep the sightings of the peers for which `known` is true.
+    ///
+    /// Of all other peers at most 256 are kept, because anybody on the LAN can
+    /// make up any number of them. Without this call every peer counts as
+    /// unknown. `known` is called for each record that arrives.
+    #[must_use]
+    pub fn with_known_peers(self, known: impl Fn(&PeerId) -> bool + Send + Sync + 'static) -> Self {
+        self.sightings.lock().known = Some(Box::new(known));
+        self
+    }
+
+    /// Whether this handle counts `peer` as known (see
+    /// [`Discovery::with_known_peers`]).
+    pub fn knows(&self, peer: &PeerId) -> bool {
+        let table = self.sightings.lock();
+        table.known.as_ref().is_some_and(|known| known(peer))
     }
 
     /// Attach the public key + transport port that make this node dialable.
@@ -192,48 +258,69 @@ impl Discovery {
     /// [`Discovery::start_announcing`].
     ///
     /// The announced addresses are every IPv4 interface address. Use
-    /// [`Discovery::with_bound_transport`] when the bound socket is known.
+    /// [`Discovery::with_bound_transport`] when the bound sockets are known.
     #[must_use]
     pub fn with_transport_advert(mut self, advert: TransportAdvert) -> Self {
         *self.endpoint.get_mut() = Some(Endpoint {
             advert,
-            bound_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            bound_ips: vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)],
         });
         self
     }
 
-    /// [`Discovery::with_transport_advert`] for a transport bound to `socket`:
-    /// the announced port is the socket's, and the announced addresses are
-    /// those the socket accepts connections on.
+    /// [`Discovery::with_transport_advert`] for a transport bound to `sockets`:
+    /// the announced port is theirs, and the announced addresses are those the
+    /// sockets accept connections on. Without a socket nothing is dialable.
+    ///
+    /// A record has one port, so sockets on another port than the first are
+    /// left out, with a warning in the log.
     ///
     /// A concrete address is announced alone. A wildcard address is announced
     /// as every interface address of its family, and the mDNS daemon adds and
     /// removes addresses as interfaces change. Each interface only carries the
     /// addresses of its own subnet.
     #[must_use]
-    pub fn with_bound_transport(mut self, public_key: [u8; 32], socket: SocketAddr) -> Self {
-        *self.endpoint.get_mut() = Some(Endpoint::bound(public_key, socket));
+    pub fn with_bound_transport(mut self, public_key: [u8; 32], sockets: Vec<SocketAddr>) -> Self {
+        *self.endpoint.get_mut() = Endpoint::bound(public_key, &sockets);
         self
     }
 
     /// Change what [`Discovery::with_bound_transport`] announces, while
     /// announcing or before: `Some` once an endpoint runs, `None` when it
     /// stops. Peers that browse receive the new record.
+    ///
+    /// # Errors
+    /// [`DiscoveryError::Mdns`] if the mDNS library did not take the new
+    /// record. The next call tries again, also with the same value, and so does
+    /// a change of the interface addresses.
     pub fn set_bound_transport(
         &self,
-        bound: Option<([u8; 32], SocketAddr)>,
+        bound: Option<([u8; 32], Vec<SocketAddr>)>,
     ) -> Result<(), DiscoveryError> {
-        let endpoint = bound.map(|(key, socket)| Endpoint::bound(key, socket));
-        let mut current = self.endpoint.lock();
-        if *current == endpoint {
-            return Ok(());
-        }
-        *current = endpoint;
-        drop(current);
-        if self.announcing.load(Ordering::SeqCst) {
-            self.register_service()?;
+        let endpoint = bound.and_then(|(key, sockets)| Endpoint::bound(key, &sockets));
+        let changed = {
+            let mut current = self.endpoint.lock();
+            let changed = *current != endpoint;
+            *current = endpoint;
+            changed
+        };
+        if self.announcing.load(Ordering::SeqCst) && (changed || self.announcer.outdated()) {
+            self.announcer.update(self.service_info()?)?;
         }
         Ok(())
+    }
+
+    /// Whether another host on the LAN holds this node's mDNS name. No peer
+    /// finds this node then. Discovery tries to take the name back by itself.
+    pub fn name_contested(&self) -> bool {
+        self.announcer.contested()
+    }
+
+    /// How often a record of this node was handed to the mDNS library: once by
+    /// [`Discovery::start_announcing`], and again for each change of the
+    /// endpoint and each attempt to take the name back.
+    pub fn registrations(&self) -> u64 {
+        self.announcer.registrations()
     }
 
     /// The mDNS service type this handle uses.
@@ -252,7 +339,10 @@ impl Discovery {
         if self.announcing.swap(true, Ordering::SeqCst) {
             return Err(DiscoveryError::AlreadyRunning);
         }
-        match self.register_service() {
+        match self
+            .service_info()
+            .and_then(|info| self.announcer.start(&self.daemon, info))
+        {
             Ok(()) => {
                 debug!(
                     peer_id = %self.local.peer_id,
@@ -269,13 +359,6 @@ impl Discovery {
         }
     }
 
-    /// Hand this node's [`ServiceInfo`] to the daemon.
-    fn register_service(&self) -> Result<(), DiscoveryError> {
-        self.daemon
-            .register(self.service_info()?)
-            .map_err(|e| DiscoveryError::Mdns(e.to_string()))
-    }
-
     /// Build the mDNS [`ServiceInfo`] for this node. The service is the
     /// endpoint, if there is one.
     fn service_info(&self) -> Result<ServiceInfo, DiscoveryError> {
@@ -283,28 +366,24 @@ impl Discovery {
             "{}.local.",
             host_label(&self.service_type, &self.local.peer_id)
         );
-        let (port, bound_ip) = match &*self.endpoint.lock() {
-            Some(e) => (e.advert.mesh_port, e.bound_ip),
-            None => (self.local.port, IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+        let any = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+        let (port, addresses) = match &*self.endpoint.lock() {
+            Some(e) => (e.advert.mesh_port, announced_addresses(&e.bound_ips)),
+            None => (self.local.port, announced_addresses(&any)),
         };
-        let fixed = (!bound_ip.is_unspecified()).then_some(bound_ip);
         let mut info = ServiceInfo::new(
             &self.service_type,
             &self.instance_name,
             &hostname,
-            fixed.as_slice(),
+            "",
             port,
             self.txt_map(),
         )
-        .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
-        if fixed.is_none() {
-            info = info.enable_addr_auto();
-            info.set_interfaces(vec![if bound_ip.is_ipv4() {
-                IfKind::IPv4
-            } else {
-                IfKind::IPv6
-            }]);
-        }
+        .map_err(|e| DiscoveryError::Mdns(e.to_string()))?
+        // Also for one fixed address: the library announces only such a service
+        // on an interface that comes later.
+        .enable_addr_auto();
+        info.set_interfaces(addresses);
         Ok(info)
     }
 
@@ -314,7 +393,11 @@ impl Discovery {
     /// The task handle is stored internally; it runs until the daemon shuts
     /// down, the browse channel closes, or [`Discovery::stop_browser`] (or drop)
     /// aborts it. When it ends, other than by drop, every sighting is removed
-    /// with a [`DiscoveryEvent::PeerDisappeared`]. Calling this a second time while a browser is already running
+    /// with a [`DiscoveryEvent::PeerDisappeared`]. It starts the browse again
+    /// every five minutes, and sooner when a sighting became doubtful; a peer
+    /// that does not answer then is removed.
+    ///
+    /// Calling this a second time while a browser is already running
     /// returns [`DiscoveryError::AlreadyRunning`] instead of spawning a second
     /// task racing the shared peer map.
     pub fn spawn_browser(&self) -> Result<(), DiscoveryError> {
@@ -329,27 +412,20 @@ impl Discovery {
             .browse(&self.service_type)
             .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
 
-        let sender = self.sender.clone();
-        let sightings = self.sightings.clone();
-        let self_id = self.local.peer_id;
-
-        let epoch = sightings.lock().epoch;
-
-        let handle = tokio::spawn(async move {
-            while let Ok(event) = receiver.recv_async().await {
-                if matches!(event, ServiceEvent::SearchStopped(_))
-                    || !sightings.lock().apply(epoch, &event, self_id, &sender)
-                {
-                    break;
-                }
-            }
-            debug!("mDNS browsing ended; browser task exiting");
-            let mut table = sightings.lock();
-            // A table cleared since this browser started belongs to another.
-            if table.epoch == epoch {
-                table.clear(&sender);
-            }
-        });
+        let epoch = {
+            let mut table = self.sightings.lock();
+            table.restarted(Instant::now());
+            table.epoch
+        };
+        let handle = tokio::spawn(browse(
+            self.daemon.clone(),
+            self.service_type.clone(),
+            receiver,
+            self.sightings.clone(),
+            epoch,
+            self.local.peer_id,
+            self.sender.clone(),
+        ));
 
         *slot = Some(handle);
         Ok(())
@@ -378,7 +454,8 @@ impl Discovery {
 
     /// Return a point-in-time snapshot of all currently known remote peers.
     pub async fn snapshot_peers(&self) -> Vec<PeerSeen> {
-        self.sightings.lock().peers.values().cloned().collect()
+        let table = self.sightings.lock();
+        table.peers.values().map(|s| s.peer.clone()).collect()
     }
 
     /// The sightings of the peers in `ids` only. The announcements are not
@@ -408,11 +485,16 @@ impl Discovery {
         }
         self.sightings.lock().clear(&self.sender);
         self.announcing.store(false, Ordering::SeqCst);
-        self.daemon
+        let own = self.announcer.stop();
+        let shared = self
+            .daemon
             .shutdown()
-            .map_err(|e| DiscoveryError::Mdns(e.to_string()))?
-            .recv_timeout(GOODBYE_TIMEOUT)
-            .map_err(|e| DiscoveryError::Mdns(format!("goodbye not confirmed: {e}")))?;
+            .map_err(|e| DiscoveryError::Mdns(e.to_string()))?;
+        for goodbye in own.into_iter().chain([shared]) {
+            goodbye
+                .recv_timeout(GOODBYE_TIMEOUT)
+                .map_err(|e| DiscoveryError::Mdns(format!("goodbye not confirmed: {e}")))?;
+        }
         Ok(())
     }
 
@@ -459,19 +541,63 @@ impl Discovery {
 
 // ── sighting table ────────────────────────────────────────────────────────────
 
+/// Decides whether this node knows a peer.
+type Known = Box<dyn Fn(&PeerId) -> bool + Send + Sync>;
+
+/// A peer in the table.
+struct Sighting {
+    peer: PeerSeen,
+    /// Whether this node knew the peer when its last record came.
+    known: bool,
+    /// Set by a restart of the browse until the peer answers. The sighting
+    /// ends at this time.
+    confirm_by: Option<Instant>,
+}
+
+/// Counts records that were not accepted, so that the log gets one warning a
+/// minute whatever the LAN sends.
+#[derive(Default)]
+struct Refusals {
+    count: usize,
+    warned: Option<Instant>,
+}
+
+impl Refusals {
+    /// Count one. The number since the last warning if another one is due.
+    fn add(&mut self) -> Option<usize> {
+        self.count += 1;
+        if self.warned.is_some_and(|at| at.elapsed() < WARN_INTERVAL) {
+            return None;
+        }
+        self.warned = Some(Instant::now());
+        Some(std::mem::take(&mut self.count))
+    }
+}
+
 /// The peers currently sighted.
 #[derive(Default)]
 struct Sightings {
-    peers: HashMap<PeerId, PeerSeen>,
+    peers: HashMap<PeerId, Sighting>,
     /// Counts the times the table was cleared. A browser started before the
     /// last one adds nothing, even if it is still running.
     epoch: u64,
+    /// See [`Discovery::with_known_peers`].
+    known: Option<Known>,
+    nets: LocalNets,
+    /// When the browse was started last.
+    started: Option<Instant>,
+    /// Events since then.
+    events: usize,
+    /// Whether something happened since then that a restart can clear up.
+    doubt: bool,
+    malformed: Refusals,
+    no_room: Refusals,
 }
 
 impl Sightings {
     fn of(&self, ids: &HashSet<PeerId>) -> Vec<PeerSeen> {
         ids.iter()
-            .filter_map(|id| self.peers.get(id).cloned())
+            .filter_map(|id| self.peers.get(id).map(|s| s.peer.clone()))
             .collect()
     }
 
@@ -487,35 +613,133 @@ impl Sightings {
         if epoch != self.epoch {
             return false;
         }
+        self.events += 1;
         match event {
             ServiceEvent::ServiceResolved(info) => {
-                // A rejected record leaves the last good one in place.
-                let Some(peer) = parse_service(info) else {
-                    return true;
-                };
-                if peer.peer_id == self_id {
-                    return true; // our own announcement
+                self.nets
+                    .refresh(info.get_addresses().iter().flat_map(interfaces_of));
+                match parse_service(info, &self.nets) {
+                    Ok(peer) if peer.peer_id == self_id => {} // our own announcement
+                    Ok(peer) => self.insert(peer, sender),
+                    Err(Rejected::Malformed(why)) => {
+                        debug!(why, "rejecting an mDNS record");
+                        if let Some(count) = self.malformed.add() {
+                            warn!(count, last = why, "rejected mDNS records from the LAN");
+                        }
+                    }
+                    Err(Rejected::NoAddress(peer_id)) => {
+                        debug!(%peer_id, "rejecting an mDNS record: no address can be dialled");
+                        // The peer may have lost its addresses, or the record
+                        // is forged. A restart tells: only an answer that can
+                        // be dialled keeps the sighting.
+                        if let Some(sighting) = self.peers.get(&peer_id) {
+                            self.doubt |= sighting.confirm_by.is_none();
+                        }
+                    }
                 }
-                let event = if self.peers.contains_key(&peer.peer_id) {
-                    DiscoveryEvent::PeerUpdated(peer.clone())
-                } else {
-                    DiscoveryEvent::PeerAppeared(peer.clone())
-                };
-                self.peers.insert(peer.peer_id, peer);
-                let _ = sender.send(event);
             }
             ServiceEvent::ServiceRemoved(_, fullname) => {
                 // fullname: "<instance>.<service-type>"; instance == peer_id hex
                 let Some((instance, _)) = fullname.split_once('.') else {
                     return true;
                 };
-                if let Ok(peer_id) = PeerId::from_hex(instance) {
+                // Another spelling is another instance for the library.
+                if let Some(peer_id) = PeerId::from_hex(instance)
+                    .ok()
+                    .filter(|id| id.to_hex() == instance)
+                {
+                    // Anybody can send a goodbye for a peer that is still there.
+                    self.doubt |= self.peers.get(&peer_id).is_some_and(|s| s.known);
                     self.remove(peer_id, sender);
                 }
             }
             _ => {} // SearchStarted, ServiceFound — not actionable here
         }
         true
+    }
+
+    /// Add or replace the sighting of a peer, if there is room for it.
+    fn insert(&mut self, peer: PeerSeen, sender: &broadcast::Sender<DiscoveryEvent>) {
+        let known = self
+            .known
+            .as_ref()
+            .is_some_and(|known| known(&peer.peer_id));
+        let event = match self.peers.get(&peer.peer_id) {
+            Some(old) => {
+                // An honest peer that moved, or a forged record that hides the
+                // honest one. After a restart the peer itself answers.
+                self.doubt |= known && old.confirm_by.is_none() && moved(&old.peer, &peer);
+                DiscoveryEvent::PeerUpdated(peer.clone())
+            }
+            None => {
+                if !known && self.peers.values().filter(|s| !s.known).count() >= MAX_STRANGERS {
+                    // The library does not report this peer again by itself.
+                    self.doubt = true;
+                    if let Some(count) = self.no_room.add() {
+                        warn!(
+                            count,
+                            limit = MAX_STRANGERS,
+                            "too many unknown peers on the LAN; ignoring further ones"
+                        );
+                    }
+                    return;
+                }
+                DiscoveryEvent::PeerAppeared(peer.clone())
+            }
+        };
+        self.peers.insert(
+            peer.peer_id,
+            Sighting {
+                peer,
+                known,
+                confirm_by: None,
+            },
+        );
+        let _ = sender.send(event);
+    }
+
+    /// The browse was started at `now`: every peer has to answer again.
+    fn restarted(&mut self, now: Instant) {
+        self.started = Some(now);
+        self.events = 0;
+        self.doubt = false;
+        for sighting in self.peers.values_mut() {
+            sighting.confirm_by.get_or_insert(now + CONFIRM_WITHIN);
+        }
+    }
+
+    /// When the browse has to be restarted.
+    fn restart_at(&self, now: Instant) -> Instant {
+        let pause = if self.events >= MANY_EVENTS {
+            RESTART_FLOODED
+        } else if self.doubt {
+            RESTART_SOON
+        } else {
+            RESTART_INTERVAL
+        };
+        self.started.unwrap_or(now) + pause
+    }
+
+    /// When [`Sightings::expire`] or a restart is due next.
+    fn next_wake(&self, now: Instant) -> Instant {
+        self.peers
+            .values()
+            .filter_map(|s| s.confirm_by)
+            .fold(self.restart_at(now), Instant::min)
+    }
+
+    /// Remove the peers that did not answer after a restart.
+    fn expire(&mut self, now: Instant, sender: &broadcast::Sender<DiscoveryEvent>) {
+        let silent = |s: &Sighting| s.confirm_by.is_some_and(|by| by <= now);
+        let gone: Vec<PeerId> = self
+            .peers
+            .iter()
+            .filter(|(_, s)| silent(s))
+            .map(|(id, _)| *id)
+            .collect();
+        for peer_id in gone {
+            self.remove(peer_id, sender);
+        }
     }
 
     /// Remove every sighting, telling the subscribers about each.
@@ -527,51 +751,166 @@ impl Sightings {
     }
 
     fn remove(&mut self, peer_id: PeerId, sender: &broadcast::Sender<DiscoveryEvent>) {
-        if let Some(peer) = self.peers.remove(&peer_id) {
+        if let Some(sighting) = self.peers.remove(&peer_id) {
             let _ = sender.send(DiscoveryEvent::PeerDisappeared {
                 peer_id,
-                display_name: peer.display_name,
+                display_name: sighting.peer.display_name,
             });
         }
     }
 }
 
+/// Whether nothing of what made `old` dialable is left in `new`.
+fn moved(old: &PeerSeen, new: &PeerSeen) -> bool {
+    let before = old.dial_targets();
+    old.is_dialable() && !new.is_dialable()
+        || !new.dial_targets().iter().any(|to| before.contains(to))
+}
+
+/// Feed the events of a browse into the table until the browse ends or the
+/// table was cleared, and restart the browse when the table asks for it.
+async fn browse(
+    daemon: ServiceDaemon,
+    service_type: String,
+    mut receiver: mdns_sd::Receiver<ServiceEvent>,
+    sightings: Arc<Mutex<Sightings>>,
+    epoch: u64,
+    self_id: PeerId,
+    sender: broadcast::Sender<DiscoveryEvent>,
+) {
+    loop {
+        let wake = sightings.lock().next_wake(Instant::now());
+        tokio::select! {
+            event = receiver.recv_async() => match event {
+                Err(_) | Ok(ServiceEvent::SearchStopped(_)) => break,
+                Ok(event) => if !sightings.lock().apply(epoch, &event, self_id, &sender) {
+                    break;
+                }
+            },
+            () = tokio::time::sleep_until(wake) => {}
+        }
+        let due = {
+            let mut table = sightings.lock();
+            let now = Instant::now();
+            if table.epoch != epoch {
+                break;
+            }
+            table.expire(now, &sender);
+            table.restart_at(now) <= now
+        };
+        if due {
+            // The library may be waiting for room in this channel, and takes no
+            // command until then.
+            drop(receiver);
+            match restart(&daemon, &service_type, &sightings, epoch).await {
+                Some(new) => receiver = new,
+                None => break,
+            }
+        }
+    }
+    debug!("mDNS browsing ended; browser task exiting");
+    let mut table = sightings.lock();
+    // A table cleared since this browser started belongs to another.
+    if table.epoch == epoch {
+        table.clear(&sender);
+    }
+}
+
+/// Empty the library's cache for `service_type` and browse again. `None` if
+/// the table was cleared since `epoch`, or the library has ended.
+async fn restart(
+    daemon: &ServiceDaemon,
+    service_type: &str,
+    sightings: &Mutex<Sightings>,
+    epoch: u64,
+) -> Option<mdns_sd::Receiver<ServiceEvent>> {
+    let mut stopped = false;
+    loop {
+        {
+            // Held while the commands are queued, so that they cannot end the
+            // browse of a browser that was started meanwhile.
+            let mut table = sightings.lock();
+            if table.epoch != epoch {
+                return None;
+            }
+            let queued = if stopped {
+                Ok(())
+            } else {
+                daemon.stop_browse(service_type)
+            }
+            .and_then(|()| {
+                stopped = true;
+                daemon.browse(service_type)
+            });
+            match queued {
+                Ok(receiver) => {
+                    table.restarted(Instant::now());
+                    return Some(receiver);
+                }
+                Err(mdns_sd::Error::Again) => {}
+                Err(_) => return None,
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 // ── free functions ────────────────────────────────────────────────────────────
+
+/// The addresses the library may announce for sockets bound to `ips`: every
+/// address of the family for a wildcard, else the address alone. It adds and
+/// removes them as the interfaces change.
+fn announced_addresses(ips: &[IpAddr]) -> Vec<IfKind> {
+    ips.iter()
+        .map(|ip| match ip {
+            ip if !ip.is_unspecified() => IfKind::Addr(*ip),
+            IpAddr::V4(_) => IfKind::IPv4,
+            IpAddr::V6(_) => IfKind::IPv6,
+        })
+        .collect()
+}
+
+/// Why a record was not accepted.
+#[derive(Debug, PartialEq, Eq)]
+enum Rejected {
+    /// It is not a record of an Entanglement node.
+    Malformed(&'static str),
+    /// It is well formed, but names no address that this node could dial.
+    NoAddress(PeerId),
+}
+
+/// The interfaces a record with this address came in on.
+fn interfaces_of(address: &mdns_sd::ScopedIp) -> Vec<u32> {
+    match address {
+        mdns_sd::ScopedIp::V4(v4) => v4.interface_ids().iter().map(|id| id.index).collect(),
+        mdns_sd::ScopedIp::V6(v6) => vec![v6.scope_id().index],
+        _ => vec![], // ScopedIp is #[non_exhaustive]
+    }
+}
 
 /// Parse a [`mdns_sd::ResolvedService`] into a [`PeerSeen`].
 ///
-/// Returns `None`, rejecting the whole record, when `peer_id` is missing or
-/// malformed, the instance name is not that `peer_id`, `public_key` or
-/// `mesh_port` is present but wrong, or no address can be dialled.
-fn parse_service(info: &mdns_sd::ResolvedService) -> Option<PeerSeen> {
+/// Rejects the whole record when `peer_id` is missing or malformed, the
+/// instance name is not that `peer_id`, `public_key` or `mesh_port` is present
+/// but wrong, or no address can be dialled.
+fn parse_service(info: &mdns_sd::ResolvedService, nets: &LocalNets) -> Result<PeerSeen, Rejected> {
     let txt = info.get_properties();
-    let peer_id_hex = txt.get_property_val_str("peer_id")?;
-    let peer_id = PeerId::from_hex(peer_id_hex)
-        .map_err(|e| warn!("bad peer_id in mDNS TXT: {e}"))
-        .ok()?;
+    let peer_id = txt
+        .get_property_val_str("peer_id")
+        .and_then(|hex| PeerId::from_hex(hex).ok())
+        .ok_or(Rejected::Malformed("no peer_id, or a bad one"))?;
     // A removal names only the instance, so a record is accepted only under
-    // the id it claims. Without this any instance could overwrite any peer.
-    let (instance, _) = info.get_fullname().split_once('.')?;
-    if !instance.eq_ignore_ascii_case(&peer_id.to_hex()) {
-        warn!(%peer_id, "rejecting mDNS record: its instance name is not its peer_id");
-        return None;
+    // the id it claims. Without this any instance could overwrite any peer. The
+    // library treats another spelling as another instance, which could then
+    // replace or remove the peer's own record here but not there.
+    let instance = info.get_fullname().split('.').next();
+    if instance != Some(peer_id.to_hex().as_str()) {
+        return Err(Rejected::Malformed("its instance name is not its peer_id"));
     }
     // display_name / version are untrusted and flow into CLI output and logs;
-    // strip control chars and bound their length before storing them.
+    // clean them and bound their length before storing them.
     let display_name = sanitize_label(txt.get_property_val_str("display_name").unwrap_or(""));
     let version = sanitize_label(txt.get_property_val_str("version").unwrap_or(""));
-
-    // Convert ScopedIp → IpAddr (extract address, drop interface scope).
-    // ScopedIp is #[non_exhaustive] so we must have a wildcard arm.
-    let addresses = usable_addresses(info.get_addresses().iter().filter_map(|s| match s {
-        mdns_sd::ScopedIp::V4(v4) => Some(IpAddr::V4(*v4.addr())),
-        mdns_sd::ScopedIp::V6(v6) => Some(IpAddr::V6(*v6.addr())),
-        _ => None, // forward-compat with future variants
-    }));
-    if addresses.is_empty() {
-        debug!(%peer_id, "rejecting mDNS record: no address can be dialled");
-        return None;
-    }
 
     // ── parse optional hardware advertisement ────────────────────────────
     let hardware = parse_hardware(txt);
@@ -586,11 +925,20 @@ fn parse_service(info: &mdns_sd::ResolvedService) -> Option<PeerSeen> {
     if public_key_txt.is_some() != public_key.is_some()
         || mesh_port_txt.is_some() != mesh_port.is_some()
     {
-        warn!(%peer_id, "rejecting mDNS record: bad public_key or mesh_port");
-        return None;
+        return Err(Rejected::Malformed("bad public_key or mesh_port"));
     }
 
-    Some(PeerSeen {
+    let addresses = usable_addresses(
+        info.get_addresses()
+            .iter()
+            .map(|a| (a.to_ip_addr(), interfaces_of(a))),
+        nets,
+    );
+    if addresses.is_empty() {
+        return Err(Rejected::NoAddress(peer_id));
+    }
+
+    Ok(PeerSeen {
         peer_id,
         display_name,
         addresses,
@@ -603,15 +951,24 @@ fn parse_service(info: &mdns_sd::ResolvedService) -> Option<PeerSeen> {
     })
 }
 
-/// The addresses of a record that can be dialled, IPv4 and routable ones first,
-/// at most [`MAX_ADDRESSES`].
+/// The addresses of a record that can be dialled, at most [`MAX_ADDRESSES`].
+/// Each comes with the interfaces it was received on.
 ///
-/// Loopback addresses are kept only when there is no other: a record from
-/// another host must not make this one dial itself, and a daemon on this host
-/// that has another address is reached through it.
-fn usable_addresses(addresses: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
-    let mut usable: Vec<IpAddr> = addresses
-        .filter(|ip| {
+/// Anybody on the LAN can send a record in the name of any peer, so an address
+/// is kept only if it can belong to this LAN: it is in a network of the
+/// interface it came in on, or in a private range (an mDNS repeater connects
+/// routed networks). Loopback addresses are kept only from the loopback
+/// interface and only when there is no other: a daemon on this host that has
+/// another address is reached through it.
+///
+/// Addresses of the interface's own networks come first, so that others cannot
+/// push them out; among each, IPv4 before IPv6 and link-local last.
+fn usable_addresses(
+    addresses: impl Iterator<Item = (IpAddr, Vec<u32>)>,
+    nets: &LocalNets,
+) -> Vec<IpAddr> {
+    let mut usable: Vec<(bool, bool, IpAddr)> = addresses
+        .filter(|(ip, _)| {
             !ip.is_unspecified()
                 && !ip.is_multicast()
                 && match ip {
@@ -621,14 +978,29 @@ fn usable_addresses(addresses: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
                     IpAddr::V6(v6) => !v6.is_unicast_link_local() && v6.to_ipv4_mapped().is_none(),
                 }
         })
+        .filter_map(|(ip, interfaces)| {
+            let on_link = nets.on_link(&interfaces, ip);
+            let from_here = if ip.is_loopback() {
+                nets.any_loopback(&interfaces)
+            } else {
+                on_link || is_private(ip)
+            };
+            let link_local = matches!(ip, IpAddr::V4(v4) if v4.is_link_local());
+            from_here.then_some((!on_link, link_local, ip))
+        })
         .collect();
-    if usable.iter().any(|ip| !ip.is_loopback()) {
-        usable.retain(|ip| !ip.is_loopback());
+    if usable.iter().any(|(.., ip)| !ip.is_loopback()) {
+        usable.retain(|(.., ip)| !ip.is_loopback());
     }
-    usable.sort_by_key(|ip| (matches!(ip, IpAddr::V4(v4) if v4.is_link_local()), *ip));
-    usable.dedup();
-    usable.truncate(MAX_ADDRESSES);
-    usable
+    usable.sort_unstable();
+    let mut ips = Vec::new();
+    for (.., ip) in usable {
+        // The same address can come in on two interfaces.
+        if ips.len() < MAX_ADDRESSES && !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    ips
 }
 
 /// Parse the `public_key` TXT value into raw key bytes.
@@ -639,20 +1011,9 @@ fn usable_addresses(addresses: impl Iterator<Item = IpAddr>) -> Vec<IpAddr> {
 /// announcement could pair a well-known `peer_id` with an attacker's key and
 /// have the discovering side dial (and pin) the wrong identity.
 fn parse_public_key(raw: Option<&str>, peer_id: &PeerId) -> Option<[u8; 32]> {
-    let raw = raw?;
-    if raw.len() != 64 {
-        warn!("public_key in mDNS TXT is not 64 hex chars; ignoring");
-        return None;
-    }
-    let bytes = hex::decode(raw)
-        .map_err(|e| warn!("bad public_key in mDNS TXT: {e}"))
-        .ok()?;
-    let key: [u8; 32] = bytes.try_into().ok()?;
-    if PeerId::from_public_key_bytes(&key) != *peer_id {
-        warn!("public_key in mDNS TXT does not derive to the announced peer_id; ignoring");
-        return None;
-    }
-    Some(key)
+    let raw = raw.filter(|raw| raw.len() == 64)?;
+    let key: [u8; 32] = hex::decode(raw).ok()?.try_into().ok()?;
+    (PeerId::from_public_key_bytes(&key) == *peer_id).then_some(key)
 }
 
 /// Parse the `mesh_port` TXT value. `0` is rejected: it is not a dialable port.
@@ -681,10 +1042,7 @@ fn parse_hardware(txt: &mdns_sd::TxtProperties) -> Option<HardwareAdvert> {
                 "vulkan" => Some(GpuBackend::Vulkan),
                 "rocm" => Some(GpuBackend::Rocm),
                 "any" => Some(GpuBackend::Any),
-                other => {
-                    warn!("unknown gpu_backend in mDNS TXT: {other}");
-                    None
-                }
+                _ => None, // of a newer version, or nonsense
             });
 
     let gpu_vram_bytes = parse_bytes(txt.get_property_val_str("gpu_vram"), MAX_GPU_VRAM_BYTES);
@@ -731,12 +1089,13 @@ fn parse_bytes(raw: Option<&str>, ceiling: u64) -> u64 {
 
 /// Sanitize an untrusted TXT string for safe display and structured logging.
 ///
-/// Drops control characters (`char::is_control`, e.g. ANSI escapes, NULs,
-/// newlines) and truncates to [`MAX_LABEL_LEN`] bytes on a UTF-8 char boundary
-/// so a malicious peer cannot forge log lines or blow up CLI output.
+/// Drops control, invisible and bidirectional characters ([`clean_text`]) and
+/// truncates to [`MAX_LABEL_LEN`] bytes on a UTF-8 char boundary, so a
+/// malicious peer cannot forge log lines, blow up CLI output, or change how the
+/// fingerprint next to its name looks.
 fn sanitize_label(input: &str) -> String {
     let mut out = String::with_capacity(input.len().min(MAX_LABEL_LEN));
-    for c in input.chars().filter(|c| !c.is_control()) {
+    for c in clean_text(input).chars() {
         if out.len() + c.len_utf8() > MAX_LABEL_LEN {
             break;
         }
@@ -779,6 +1138,7 @@ impl Drop for Discovery {
         if let Some(handle) = self.browser.get_mut().take() {
             handle.abort();
         }
+        let _ = self.announcer.stop();
         let _ = self.daemon.shutdown();
     }
 }
@@ -837,6 +1197,11 @@ mod tests {
         assert_eq!(sanitize_label("\u{1b}[31mred\u{1b}[0m"), "[31mred[0m");
         // Non-control multi-byte scalars are preserved.
         assert_eq!(sanitize_label("café"), "café");
+        // Nor may the name reorder or hide what is printed after it.
+        assert_eq!(
+            sanitize_label("de\u{200b}sk\u{202e}\u{2066}\u{2028}"),
+            "desk"
+        );
     }
 
     #[test]
@@ -970,6 +1335,29 @@ mod tests {
         );
     }
 
+    /// The interfaces of the host in these tests.
+    const LO: u32 = 1;
+    const LAN: u32 = 2;
+
+    fn nets() -> LocalNets {
+        let net = |index, ip: &str, prefix| crate::nets::Net {
+            index,
+            ip: ip.parse().unwrap(),
+            prefix,
+        };
+        vec![
+            net(LO, "127.0.0.1", 8),
+            net(LO, "::1", 128),
+            net(LAN, "192.168.1.2", 24),
+            net(LAN, "2001:db8::2", 64),
+        ]
+        .into()
+    }
+
+    fn parse(info: &mdns_sd::ResolvedService) -> Result<PeerSeen, Rejected> {
+        parse_service(info, &nets())
+    }
+
     /// A browse result as the mDNS library reports it.
     fn record(instance: &str, txt: &[(&str, &str)], addresses: &str) -> mdns_sd::ResolvedService {
         let properties: HashMap<String, String> = txt
@@ -1010,14 +1398,12 @@ mod tests {
         };
         assert!(!d.txt_map().contains_key("mesh_port"));
         assert_eq!(d.service_info().unwrap().get_port(), 0);
-        d.set_bound_transport(Some((key, "192.0.2.7:4242".parse().unwrap())))
+        d.set_bound_transport(Some((key, sockets(&["192.0.2.7:4242"]))))
             .unwrap();
         let info = d.service_info().unwrap();
         assert_eq!(info.get_port(), 4242);
-        assert_eq!(
-            info.get_addresses().iter().collect::<Vec<_>>(),
-            [&"192.0.2.7".parse::<IpAddr>().unwrap()]
-        );
+        let debug = format!("{info:?}");
+        assert!(debug.contains("[Addr(192.0.2.7)]"), "{debug}");
         let txt = d.txt_map();
         assert_eq!(txt.get("mesh_port").map(String::as_str), Some("4242"));
         assert_eq!(txt.get("public_key"), Some(&hex::encode(key)));
@@ -1026,6 +1412,44 @@ mod tests {
         assert!(!d.txt_map().contains_key("public_key"));
         assert!(d.service_info().unwrap().get_addresses().is_empty());
         let _ = d.shutdown();
+    }
+
+    /// The record on the LAN is the old one until the library took the new
+    /// one, so the same value must not count as announced before.
+    #[test]
+    fn a_failed_registration_is_repeated_with_the_same_endpoint() {
+        // Sandboxed CI may not allow the mDNS daemon to start.
+        let Some(d) = Discovery::new(DiscoveryConfig::default())
+            .and_then(|d| d.with_service_type("_ent-t-again._udp.local."))
+            .ok()
+        else {
+            return;
+        };
+        d.start_announcing().unwrap();
+        // From here on the library refuses every record.
+        let ended = d.daemon.shutdown().unwrap();
+        ended.recv_timeout(Duration::from_secs(10)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let bound = (1..)
+            .map(|port| Some(([0; 32], vec![SocketAddr::from(([192, 0, 2, 7], port))])))
+            .find(|bound| {
+                assert!(std::time::Instant::now() < deadline, "still accepted");
+                d.set_bound_transport(bound.clone()).is_err()
+            })
+            .unwrap();
+        let before = d.registrations();
+        assert!(
+            d.set_bound_transport(bound.clone()).is_err(),
+            "tried again, and refused again"
+        );
+
+        let fresh = ServiceDaemon::new().unwrap();
+        d.announcer.replace_library(&fresh);
+        d.set_bound_transport(bound.clone()).unwrap();
+        assert_eq!(d.registrations(), before + 1);
+        d.set_bound_transport(bound).unwrap();
+        assert_eq!(d.registrations(), before + 1, "nothing is left to do");
+        drop(fresh.shutdown());
     }
 
     const PEER_KEY: [u8; 32] = [0x41; 32];
@@ -1049,14 +1473,14 @@ mod tests {
 
     #[test]
     fn a_well_formed_record_is_dialable() {
-        let seen = parse_service(&peer_record(&[], "10.0.0.5")).expect("accepted");
+        let seen = parse(&peer_record(&[], "10.0.0.5")).unwrap();
         assert_eq!(seen.peer_id, PeerId::from_public_key_bytes(&PEER_KEY));
         assert_eq!(seen.public_key, Some(PEER_KEY));
         assert_eq!(seen.dial_targets(), vec!["10.0.0.5:41641".parse().unwrap()]);
 
         // A node without a transport announces neither key nor mesh port.
         let id = seen.peer_id.to_hex();
-        let bare = parse_service(&record(&id, &[("peer_id", &id)], "10.0.0.5")).expect("accepted");
+        let bare = parse(&record(&id, &[("peer_id", &id)], "10.0.0.5")).unwrap();
         assert!(!bare.is_dialable());
     }
 
@@ -1066,9 +1490,15 @@ mod tests {
         let other = PeerId::from_public_key_bytes(&[0x42; 32]).to_hex();
         // mDNS renames a second claimant of a name to "<name> (2)".
         let renamed = format!("{id} (2)");
-        for instance in [other.as_str(), renamed.as_str(), "printer"] {
+        // The library keeps names that differ in case apart, so a second
+        // spelling must not count as the peer.
+        let upper = id.to_uppercase();
+        for instance in [&other, &renamed, &upper, "printer"] {
             let info = record(instance, &[("peer_id", &id)], "10.0.0.5");
-            assert!(parse_service(&info).is_none(), "{instance}");
+            assert!(
+                matches!(parse(&info), Err(Rejected::Malformed(_))),
+                "{instance}"
+            );
         }
     }
 
@@ -1081,12 +1511,22 @@ mod tests {
             ("mesh_port", "0"),
             ("mesh_port", "70000"),
         ] {
-            let info = peer_record(&[extra], "10.0.0.5");
-            assert!(parse_service(&info).is_none(), "{extra:?}");
+            for addresses in ["10.0.0.5", "0.0.0.0"] {
+                let info = peer_record(&[extra], addresses);
+                assert!(
+                    matches!(parse(&info), Err(Rejected::Malformed(_))),
+                    "{extra:?}"
+                );
+            }
         }
+        let id = PeerId::from_public_key_bytes(&PEER_KEY);
         for addresses in ["", "0.0.0.0", "224.0.0.251", "fe80::1", "255.255.255.255"] {
             let info = peer_record(&[], addresses);
-            assert!(parse_service(&info).is_none(), "{addresses:?}");
+            assert_eq!(
+                parse(&info).unwrap_err(),
+                Rejected::NoAddress(id),
+                "{addresses:?}"
+            );
         }
     }
 
@@ -1110,8 +1550,8 @@ mod tests {
             table.apply(0, &resolved(bad), me, &sender);
         }
         assert!(events.try_recv().is_err(), "nothing changed");
-        assert_eq!(table.peers[&id].public_key, Some(PEER_KEY));
-        assert_eq!(table.peers[&id].addresses, vec![ip("10.0.0.5")]);
+        assert_eq!(table.peers[&id].peer.public_key, Some(PEER_KEY));
+        assert_eq!(table.peers[&id].peer.addresses, vec![ip("10.0.0.5")]);
 
         // A later good record does replace it, and a removal ends it.
         table.apply(0, &resolved(peer_record(&[], "10.0.0.6")), me, &sender);
@@ -1143,7 +1583,12 @@ mod tests {
                 peer_id,
                 ..first.clone()
             };
-            table.peers.insert(peer_id, seen);
+            let sighting = Sighting {
+                peer: seen,
+                known: false,
+                confirm_by: None,
+            };
+            table.peers.insert(peer_id, sighting);
         }
         let known = PeerId::from_public_key_bytes(&[3; 32]);
         let unknown = PeerId::from_public_key_bytes(&[99; 32]);
@@ -1166,6 +1611,224 @@ mod tests {
         assert_eq!(table.peers.len(), 1);
     }
 
+    fn key_of(n: u16) -> [u8; 32] {
+        let mut key = [0x77; 32];
+        key[..2].copy_from_slice(&n.to_be_bytes());
+        key
+    }
+
+    fn sighting_of(key: [u8; 32], address: &str) -> PeerSeen {
+        let mut seen = parse(&peer_record(&[], address)).unwrap();
+        seen.peer_id = PeerId::from_public_key_bytes(&key);
+        seen.public_key = Some(key);
+        seen
+    }
+
+    /// A table that knows the peer holding [`PEER_KEY`], and was started now.
+    fn table_knowing_the_peer() -> (Sightings, PeerId, Instant) {
+        let id = PeerId::from_public_key_bytes(&PEER_KEY);
+        let mut table = Sightings {
+            known: Some(Box::new(move |peer| *peer == id)),
+            ..Sightings::default()
+        };
+        let now = Instant::now();
+        table.restarted(now);
+        (table, id, now)
+    }
+
+    #[test]
+    fn strangers_are_limited_and_known_peers_are_not() {
+        let (sender, _events) = broadcast::channel(8);
+        let (mut table, id, now) = table_knowing_the_peer();
+        for n in 0..MAX_STRANGERS as u16 + 50 {
+            table.insert(sighting_of(key_of(n), "10.0.0.9"), &sender);
+        }
+        assert_eq!(table.peers.len(), MAX_STRANGERS);
+        assert_eq!(
+            table.restart_at(now),
+            now + RESTART_SOON,
+            "the library reports a refused peer only after a restart"
+        );
+
+        table.insert(sighting_of(PEER_KEY, "10.0.0.5"), &sender);
+        assert!(table.peers.contains_key(&id), "a known peer has room");
+
+        // A stranger that is in the table can still change, and one that
+        // leaves makes room.
+        let first = PeerId::from_public_key_bytes(&key_of(0));
+        table.insert(sighting_of(key_of(0), "10.0.0.10"), &sender);
+        assert_eq!(table.peers[&first].peer.addresses, vec![ip("10.0.0.10")]);
+        table.remove(first, &sender);
+        table.insert(sighting_of(key_of(1000), "10.0.0.9"), &sender);
+        let late = PeerId::from_public_key_bytes(&key_of(1000));
+        assert!(table.peers.contains_key(&late));
+    }
+
+    /// The sender chooses the lifetime of its records, so a sighting lasts only
+    /// while the peer answers.
+    #[test]
+    fn a_peer_that_does_not_answer_after_a_restart_is_removed() {
+        let (sender, mut events) = broadcast::channel(8);
+        let (mut table, id, now) = table_knowing_the_peer();
+        let silent = PeerId::from_public_key_bytes(&key_of(1));
+        table.insert(sighting_of(PEER_KEY, "10.0.0.5"), &sender);
+        table.insert(sighting_of(key_of(1), "10.0.0.9"), &sender);
+        assert_eq!(table.next_wake(now), now + RESTART_INTERVAL);
+        while events.try_recv().is_ok() {}
+
+        let again = now + RESTART_INTERVAL;
+        table.restarted(again);
+        table.insert(sighting_of(PEER_KEY, "10.0.0.5"), &sender);
+        let deadline = again + CONFIRM_WITHIN;
+        assert_eq!(table.next_wake(again), deadline);
+        // Another restart gives the silent peer no more time.
+        table.restarted(again + RESTART_FLOODED);
+        table.insert(sighting_of(PEER_KEY, "10.0.0.5"), &sender);
+        while events.try_recv().is_ok() {}
+        table.expire(deadline - Duration::from_millis(1), &sender);
+        assert_eq!(table.peers.len(), 2);
+        table.expire(deadline, &sender);
+        assert_eq!(gone(events.try_recv()), silent);
+        assert!(table.peers.contains_key(&id));
+    }
+
+    #[test]
+    fn what_a_restart_can_clear_up_brings_it_forward() {
+        let (sender, _events) = broadcast::channel(8);
+        let me = PeerId::from_public_key_bytes(&[0; 32]);
+        let resolved = |info| ServiceEvent::ServiceResolved(Box::new(info));
+        let goodbye = |id: &str| {
+            ServiceEvent::ServiceRemoved(SERVICE_TYPE.into(), format!("{id}.{SERVICE_TYPE}"))
+        };
+        let good = || resolved(peer_record(&[], "10.0.0.5"));
+        let id = PeerId::from_public_key_bytes(&PEER_KEY).to_hex();
+        for (event, pause) in [
+            (good(), RESTART_INTERVAL),
+            (
+                resolved(peer_record(&[], "10.0.0.5,10.0.0.6")),
+                RESTART_INTERVAL,
+            ),
+            // A forged record in the peer's name, or the peer moved.
+            (resolved(peer_record(&[], "10.0.0.66")), RESTART_SOON),
+            (
+                resolved(peer_record(&[("mesh_port", "9")], "10.0.0.5")),
+                RESTART_SOON,
+            ),
+            (
+                resolved(record(&id, &[("peer_id", &id)], "10.0.0.5")),
+                RESTART_SOON,
+            ),
+            // The peer lost its addresses, or a forged record says so.
+            (resolved(peer_record(&[], "0.0.0.0")), RESTART_SOON),
+            (goodbye(&id), RESTART_SOON),
+        ] {
+            let (mut table, _, now) = table_knowing_the_peer();
+            table.apply(0, &good(), me, &sender);
+            table.apply(0, &event, me, &sender);
+            assert_eq!(table.restart_at(now), now + pause, "{event:?}");
+
+            // The answer after a restart settles it.
+            table.restarted(now);
+            table.apply(0, &good(), me, &sender);
+            assert_eq!(table.restart_at(now), now + RESTART_INTERVAL);
+        }
+
+        let (mut table, _, now) = table_knowing_the_peer();
+        for _ in 0..MANY_EVENTS {
+            table.apply(0, &good(), me, &sender);
+        }
+        assert_eq!(table.restart_at(now), now + RESTART_FLOODED);
+    }
+
+    /// An answer without an address that can be dialled is no answer: the peer
+    /// has withdrawn the addresses in the table.
+    #[test]
+    fn a_peer_without_a_usable_address_left_is_removed_after_a_restart() {
+        let (sender, _events) = broadcast::channel(8);
+        let me = PeerId::from_public_key_bytes(&[0; 32]);
+        let (mut table, id, now) = table_knowing_the_peer();
+        table.insert(sighting_of(PEER_KEY, "10.0.0.5"), &sender);
+        table.restarted(now);
+        let left = ServiceEvent::ServiceResolved(Box::new(peer_record(&[], "fe80::1")));
+        table.apply(0, &left, me, &sender);
+        assert_eq!(table.restart_at(now), now + RESTART_INTERVAL);
+        assert!(table.peers.contains_key(&id));
+        table.expire(now + CONFIRM_WITHIN, &sender);
+        assert!(table.peers.is_empty());
+    }
+
+    /// The library reports the peer's own record no second time, so a removal
+    /// under another spelling would last.
+    #[test]
+    fn a_goodbye_for_another_spelling_of_the_id_removes_nothing() {
+        let (sender, _events) = broadcast::channel(8);
+        let (mut table, id, _) = table_knowing_the_peer();
+        table.insert(sighting_of(PEER_KEY, "10.0.0.5"), &sender);
+        let upper = format!("{}.{SERVICE_TYPE}", id.to_hex().to_uppercase());
+        let event = ServiceEvent::ServiceRemoved(SERVICE_TYPE.into(), upper);
+        table.apply(0, &event, PeerId::from_public_key_bytes(&[0; 32]), &sender);
+        assert!(table.peers.contains_key(&id));
+    }
+
+    #[test]
+    fn refused_records_are_warned_about_once_a_minute() {
+        let mut refusals = Refusals::default();
+        assert_eq!(refusals.add(), Some(1));
+        for _ in 0..100 {
+            assert_eq!(refusals.add(), None);
+        }
+        refusals.warned = refusals.warned.map(|at| at - WARN_INTERVAL);
+        assert_eq!(refusals.add(), Some(101));
+    }
+
+    /// A due restart asks every peer again, and the browser goes on.
+    #[tokio::test]
+    async fn the_browser_restarts_when_it_is_due() {
+        let service = "_ent-t-again._udp.local.";
+        let (Ok(discovery), Some(long_ago)) = (
+            Discovery::new(DiscoveryConfig::default()),
+            Instant::now().checked_sub(RESTART_INTERVAL),
+        ) else {
+            return;
+        };
+        let seen = parse(&peer_record(&[], "10.0.0.5")).unwrap();
+        let id = seen.peer_id;
+        {
+            let mut table = discovery.sightings.lock();
+            table.insert(seen, &discovery.sender);
+            table.started = Some(long_ago);
+        }
+        let browser = tokio::spawn(browse(
+            discovery.daemon.clone(),
+            service.into(),
+            discovery.daemon.browse(service).unwrap(),
+            discovery.sightings.clone(),
+            0,
+            discovery.local.peer_id,
+            discovery.sender.clone(),
+        ));
+        let asked = || {
+            let table = discovery.sightings.lock();
+            table.peers.get(&id).map(|s| s.confirm_by.is_some())
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while asked() == Some(false) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("no restart");
+        // The old browse has ended by now if it was going to end the task.
+        discovery.daemon.status().unwrap().recv().unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!browser.is_finished());
+        assert_eq!(
+            asked(),
+            Some(true),
+            "it stays until the time to answer ends"
+        );
+    }
+
     /// A browsing handle that has sighted one peer, on a service type nothing
     /// else announces, and its events from after that.
     fn with_one_sighting(
@@ -1177,9 +1840,9 @@ mod tests {
             .with_service_type(service)
             .unwrap();
         discovery.spawn_browser().ok()?;
-        let seen = parse_service(&peer_record(&[], "10.0.0.5")).unwrap();
+        let seen = parse(&peer_record(&[], "10.0.0.5")).unwrap();
         let id = seen.peer_id;
-        discovery.sightings.lock().peers.insert(id, seen);
+        discovery.sightings.lock().insert(seen, &discovery.sender);
         let events = discovery.subscribe();
         Some((discovery, events, id))
     }
@@ -1237,39 +1900,75 @@ mod tests {
 
     #[test]
     fn dial_addresses_are_filtered_ordered_and_limited() {
-        let usable = |list: &[&str]| usable_addresses(list.iter().map(|s| ip(s)));
+        let from = |index: u32, list: &[&str]| {
+            usable_addresses(list.iter().map(|s| (ip(s), vec![index])), &nets())
+        };
         assert_eq!(
-            usable(&[
-                "fd00::2",
-                "169.254.3.3",
-                "127.0.0.1",
-                "::1",
-                "0.0.0.0",
-                "::",
-                "ff02::fb",
-                "224.0.0.251",
-                "255.255.255.255",
-                "fe80::1",
-                "::ffff:10.0.0.9",
-                "192.168.1.7",
-                "10.0.0.5",
-                "10.0.0.5",
-            ]),
+            from(
+                LAN,
+                &[
+                    "fd00::2",
+                    "169.254.3.3",
+                    "127.0.0.1",
+                    "::1",
+                    "0.0.0.0",
+                    "::",
+                    "ff02::fb",
+                    "224.0.0.251",
+                    "255.255.255.255",
+                    "fe80::1",
+                    "::ffff:10.0.0.9",
+                    "192.168.1.7",
+                    "2001:db8::7",
+                    "10.0.0.5",
+                    "10.0.0.5",
+                ]
+            ),
             vec![
-                ip("10.0.0.5"),
                 ip("192.168.1.7"),
+                ip("2001:db8::7"),
+                ip("10.0.0.5"),
                 ip("fd00::2"),
                 ip("169.254.3.3"),
             ]
         );
+        // Not in a network of this host, and not private.
+        assert!(from(LAN, &["8.8.8.8", "2001:db8:1::7"]).is_empty());
         // Loopback alone is what a loopback-bound daemon on this host has.
-        assert_eq!(usable(&["127.0.0.1"]), vec![ip("127.0.0.1")]);
+        assert_eq!(from(LO, &["127.0.0.1"]), vec![ip("127.0.0.1")]);
+        assert!(from(LAN, &["127.0.0.1", "::1"]).is_empty());
+        assert!(from(LO, &["2001:db8::7"]).is_empty(), "the LAN's network");
 
-        let many: Vec<String> = (1..=40).map(|i| format!("10.0.1.{i}")).collect();
-        let info = peer_record(&[], &many.join(","));
-        let targets = parse_service(&info).expect("accepted").dial_targets();
-        assert_eq!(targets.len(), MAX_ADDRESSES);
-        assert_eq!(targets[0], "10.0.1.1:41641".parse().unwrap());
+        // Addresses that a third host adds do not push the peer's out.
+        let mut many: Vec<String> = (1..=40).map(|i| format!("10.0.1.{i}")).collect();
+        many.push("192.168.1.7".into());
+        let list: Vec<&str> = many.iter().map(String::as_str).collect();
+        let kept = from(LAN, &list);
+        assert_eq!(kept.len(), MAX_ADDRESSES);
+        assert_eq!(kept[..2], [ip("192.168.1.7"), ip("10.0.1.1")]);
+
+        // One address that came in on two interfaces.
+        let twice = [vec![LAN], vec![LO]].map(|ids| (ip("192.168.1.7"), ids));
+        assert_eq!(
+            usable_addresses(twice.into_iter(), &nets()),
+            vec![ip("192.168.1.7")]
+        );
+    }
+
+    #[test]
+    fn a_record_keeps_the_interface_its_addresses_came_in_on() {
+        let scoped = |ip: &str, name: &str, index| {
+            let id = mdns_sd::InterfaceId {
+                name: name.into(),
+                index,
+            };
+            mdns_sd::ScopedIp::V4(mdns_sd::ScopedIpV4::new(ip.parse().unwrap(), id))
+        };
+        let mut info = peer_record(&[], "");
+        info.addresses = [scoped("127.0.0.1", "eth0", LAN)].into();
+        assert!(matches!(parse(&info), Err(Rejected::NoAddress(_))));
+        info.addresses = [scoped("127.0.0.1", "lo", LO)].into();
+        assert_eq!(parse(&info).unwrap().addresses, vec![ip("127.0.0.1")]);
     }
 
     /// Two daemons on one host, and a daemon next to its own pairing listener,
@@ -1287,11 +1986,15 @@ mod tests {
         }
     }
 
-    fn bound_info(socket: &str) -> Option<ServiceInfo> {
+    fn sockets(list: &[&str]) -> Vec<SocketAddr> {
+        list.iter().map(|socket| socket.parse().unwrap()).collect()
+    }
+
+    fn bound_info(list: &[&str]) -> Option<ServiceInfo> {
         // Sandboxed CI may not allow the mDNS daemon to start.
         let discovery = Discovery::new(DiscoveryConfig::default()).ok()?;
         let info = discovery
-            .with_bound_transport([0; 32], socket.parse().unwrap())
+            .with_bound_transport([0; 32], sockets(list))
             .service_info()
             .unwrap();
         Some(info)
@@ -1300,18 +2003,70 @@ mod tests {
     #[test]
     fn a_concrete_bound_address_is_announced_alone() {
         for socket in ["192.168.7.9:41641", "127.0.0.1:41641", "[fd00::9]:41641"] {
-            let Some(info) = bound_info(socket) else {
+            let Some(info) = bound_info(&[socket]) else {
                 return;
             };
-            let socket: SocketAddr = socket.parse().unwrap();
-            assert!(!info.is_addr_auto(), "{socket}");
-            assert_eq!(
-                info.get_addresses().iter().copied().collect::<Vec<_>>(),
-                vec![socket.ip()]
+            let bound: SocketAddr = socket.parse().unwrap();
+            // The library announces it when an interface has it, also later.
+            assert!(info.is_addr_auto(), "{socket}");
+            assert!(info.get_addresses().is_empty(), "{socket}");
+            assert!(
+                matches!(announced_addresses(&[bound.ip()])[..], [IfKind::Addr(ip)] if ip == bound.ip()),
+                "{socket}"
             );
             assert_eq!(info.get_port(), 41641, "the service port is the bound one");
             assert_eq!(info.get_property_val_str("mesh_port"), Some("41641"));
         }
+    }
+
+    /// Nothing listens on the other family: the sockets are not dual-stack.
+    #[test]
+    fn a_wildcard_is_announced_with_the_addresses_of_its_family() {
+        assert!(matches!(
+            announced_addresses(&[ip("0.0.0.0"), ip("::")])[..],
+            [IfKind::IPv4, IfKind::IPv6]
+        ));
+        let Some(info) = bound_info(&["0.0.0.0:41641"]) else {
+            return;
+        };
+        // `ServiceInfo` shows its selection only here.
+        let debug = format!("{info:?}");
+        assert!(debug.contains("[IPv4]"), "{debug}");
+    }
+
+    #[test]
+    fn every_bound_socket_is_announced() {
+        for (list, port, announced) in [
+            (&["0.0.0.0:41641", "[::]:41641"][..], 41641, "[IPv4, IPv6]"),
+            (
+                &["[fd00::9]:7", "192.168.7.9:7", "[fd00::9]:7"],
+                7,
+                "[Addr(192.168.7.9), Addr(fd00::9)]",
+            ),
+            // One record has one port.
+            (&["0.0.0.0:7", "[::]:8"], 7, "[IPv4]"),
+        ] {
+            let Some(info) = bound_info(list) else {
+                return;
+            };
+            assert_eq!(info.get_port(), port, "{list:?}");
+            let debug = format!("{info:?}");
+            assert!(debug.contains(announced), "{list:?}: {debug}");
+        }
+        let Some(info) = bound_info(&[]) else {
+            return;
+        };
+        assert_eq!(info.get_property_val_str("mesh_port"), None);
+    }
+
+    #[test]
+    fn the_order_of_the_sockets_is_no_change() {
+        let list = sockets(&["0.0.0.0:7", "[::]:7"]);
+        let turned: Vec<_> = list.iter().rev().copied().collect();
+        assert_eq!(
+            Endpoint::bound([0; 32], &list),
+            Endpoint::bound([0; 32], &turned)
+        );
     }
 
     /// No address is fixed at registration, so none is guessed from a route and
@@ -1319,7 +2074,7 @@ mod tests {
     #[test]
     fn a_wildcard_bound_address_follows_the_interfaces() {
         for socket in ["0.0.0.0:41641", "[::]:41641"] {
-            let Some(info) = bound_info(socket) else {
+            let Some(info) = bound_info(&[socket]) else {
                 return;
             };
             assert!(info.is_addr_auto(), "{socket}");

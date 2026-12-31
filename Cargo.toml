@@ -125,6 +125,8 @@ wasmtime-wasi = "43.0.2"
 wit-parser = "0.245"
 
 # Networking
+# The version mdns-sd uses, to read the networks of the interfaces a record can come from.
+if-addrs = "0.15"
 mdns-sd = "0.19"
 # HTTP server for the MCP gateway (entangle-agent-host). Already in Cargo.lock.
 hyper = { version = "1", features = ["server", "client", "http1"] }

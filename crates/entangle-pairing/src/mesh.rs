@@ -476,17 +476,13 @@ fn announce_beacon(
     transport: &MeshIroh,
     session: &HostSession,
 ) -> Result<Discovery, PairingMeshError> {
-    let bound = transport
-        .local_addrs()
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| (std::net::Ipv4Addr::UNSPECIFIED, 0).into());
+    let bound = transport.local_addrs();
 
     let discovery = Discovery::new(DiscoveryConfig {
         local: LocalPeer {
             peer_id: session.local_peer_id(),
             display_name: session.display_name().to_string(),
-            port: bound.port(),
+            port: bound.first().map_or(0, SocketAddr::port),
             version: env!("CARGO_PKG_VERSION").to_string(),
             hardware: None,
         },

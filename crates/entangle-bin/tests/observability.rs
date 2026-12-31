@@ -733,6 +733,51 @@ fn trusted(id: PeerId, key: [u8; 32], name: &str) -> TrustedPeer {
     TrustedPeer::new(id, hex::encode(key), name.into())
 }
 
+/// `diag/mesh` says when another host holds this node's mDNS name.
+#[tokio::test]
+async fn diag_mesh_reports_a_contested_mdns_name() {
+    use entangle_mesh_local::{Discovery, DiscoveryConfig};
+    // Two hosts with one identity that announce different ports.
+    let announce = |port: u16| {
+        let discovery = Discovery::new(DiscoveryConfig::default())
+            .and_then(|d| d.with_service_type("_ent-t-diag._udp.local."))
+            .ok()?
+            .with_bound_transport([0; 32], vec![SocketAddr::from(([0, 0, 0, 0], port))]);
+        Some(Arc::new(discovery))
+    };
+    // Sandboxed CI may not allow the mDNS daemon to start.
+    let (Some(holder), Some(copy)) = (announce(7), announce(8)) else {
+        return;
+    };
+    let mut state = DaemonState::clone(&make_state(
+        Keyring::new(),
+        &Registry::new(),
+        PeerStore::new(),
+    ));
+    state.set_discovery(copy.clone());
+    let report = diag::mesh_report(&state, false, Duration::ZERO).await;
+    assert!(!report.mdns_name_contested);
+
+    holder.start_announcing().unwrap();
+    // The library asks for the name for up to one second.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    copy.start_announcing().unwrap();
+    for _ in 0..200 {
+        if copy.name_contested() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if copy.name_contested() {
+        let report = diag::mesh_report(&state, false, Duration::ZERO).await;
+        assert!(report.mdns_name_contested);
+    } else {
+        eprintln!("no multicast on this host; the contested case is not tested");
+    }
+    copy.shutdown().unwrap();
+    holder.shutdown().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn diag_mesh_reports_paths_and_probes_round_trips() {
     // Two real endpoints: A is "us", B serves tasks and trusts A, C trusts

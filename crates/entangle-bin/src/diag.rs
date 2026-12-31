@@ -305,6 +305,7 @@ pub async fn mesh_report(
             .keys()
             .filter(|id| !trusted_ids.contains(id) && **id != state.local_peer_id)
             .count(),
+        mdns_name_contested: state.discovery.as_ref().is_some_and(|d| d.name_contested()),
         probed: probe,
         peer_store_error: state.peer_store.check().err().map(|e| e.to_string()),
     }

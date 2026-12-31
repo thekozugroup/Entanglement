@@ -125,6 +125,14 @@ pub fn render_text(r: &DiagMeshResult) -> String {
         }
     }
 
+    if r.mdns_name_contested {
+        let _ = writeln!(
+            out,
+            "  ! another host on the LAN answers for this node's mDNS name, so peers do not find \
+             this node over mesh.local; the daemon tries to take the name back"
+        );
+    }
+
     let _ = writeln!(out, "\nLocal endpoints");
     if r.endpoints.is_empty() {
         let _ = writeln!(out, "  (none)");
@@ -318,7 +326,16 @@ mod tests {
             untrusted_sightings: 1,
             probed: true,
             peer_store_error: None,
+            mdns_name_contested: false,
         }
+    }
+
+    #[test]
+    fn a_contested_mdns_name_is_reported() {
+        let mut report = sample();
+        assert!(!render_text(&report).contains("mDNS name"));
+        report.mdns_name_contested = true;
+        assert!(render_text(&report).contains("answers for this node's mDNS name"));
     }
 
     #[test]

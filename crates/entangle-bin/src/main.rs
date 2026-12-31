@@ -16,7 +16,7 @@ use entangle_bin::{
 };
 use entangle_broker::BrokerPolicy;
 use entangle_mesh_iroh::MeshTransport;
-use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer};
+use entangle_mesh_local::{DiscoveryConfig, HardwareAdvert, LocalPeer};
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
 use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch};
@@ -400,9 +400,9 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             announce_interval_secs: 30,
             channel_capacity: 256,
         };
-        match Discovery::new(discovery_cfg) {
+        match entangle_bin::mesh::lan_discovery(discovery_cfg, &daemon_state.peer_store) {
             Ok(d) => {
-                if let Err(e) = d.start_announcing() {
+                if let Err(e) = entangle_bin::mesh_iroh::start_announcing(&d, &iroh_endpoint) {
                     tracing::warn!(error = %e, "mDNS announce failed — discovery disabled");
                 } else {
                     if let Err(e) = d.spawn_browser() {
