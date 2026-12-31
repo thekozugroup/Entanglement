@@ -1,9 +1,11 @@
 //! Spec §4.3 / §12 M3: "tier_required = max(cap.min_tier)" and "a property
 //! test enforces monotonicity", over 10 000 random manifests.
 //!
-//! The oracle below restates the §4.2 capability/tier table independently of
-//! `CapabilityKind::min_tier`, so a drifted table entry fails here instead of
-//! being echoed back by the code under test.
+//! The oracle below repeats the minimum tiers of `CapabilityKind::min_tier` by
+//! hand, so a changed entry fails here instead of being echoed back by the code
+//! under test. They are not the examples of the §4.2 table: that table puts
+//! agent invocation at tier 3 and a scoped LAN at tier 2, the code has
+//! `agent.invoke` at tier 2 and `net.lan` at tier 3.
 
 use entangle_manifest::{
     schema::{Manifest, PluginSection, Runtime},
@@ -14,7 +16,7 @@ use proptest::prelude::*;
 
 const PUB: &str = "aabbccddeeff00112233445566778899";
 
-/// A capability as a manifest would declare it, plus its §4.2 minimum tier.
+/// A capability as a manifest would declare it, plus its minimum tier.
 #[derive(Debug, Clone)]
 struct Cap {
     key: String,

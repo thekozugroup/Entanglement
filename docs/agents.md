@@ -165,8 +165,10 @@ session.
 **What the record does not cover.** It covers the definition of a server, not
 the program: a script or package that the command names can change without a
 prompt. When that program is in a directory the agent can write (the project,
-a package cache you granted), the agent can change what your next session
-starts outside the sandbox. Keep the programs of your MCP servers outside
+a package cache you granted), the agent can change what is started outside the
+sandbox: in every later session, and in the running one as long as the server
+was not started yet or is started again after it ended (the gateway starts a
+stdio server at its first request). Keep the programs of your MCP servers outside
 such directories.
 
 **The agent's executable.** `entangle agent run` records the SHA-256 of the
@@ -398,7 +400,8 @@ Stated plainly:
   as you, with your environment and full file access. A tool call that the
   policy allows can do whatever the server can do: a file server with your
   home directory as its root gives the agent your home directory. The agent
-  can also change files that a server later runs (see [User-level MCP servers
+  can also change files that a server later runs, in the same session or a
+  later one (see [User-level MCP servers
   need consent](#user-level-mcp-servers-need-consent-when-they-change)).
 * macOS and other platforms: no sandbox is engaged for agents (the Seatbelt
   profile of spec §8.2 is not implemented for them); the session start says

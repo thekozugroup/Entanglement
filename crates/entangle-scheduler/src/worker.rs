@@ -27,7 +27,8 @@ pub struct WorkerInfo {
     pub gpu: Option<GpuRequirement>,
     /// NPU capability, if present.
     pub npu: Option<NpuRequirement>,
-    /// Measured upstream bandwidth in bps (best estimate, updated on heartbeat).
+    /// Bandwidth in bps as the peer advertised it; `0` when unknown. Nothing
+    /// measures it, and a daemon advertises `0`.
     pub network_bandwidth_bps: u64,
     /// Round-trip latency to the local node in milliseconds.
     pub rtt_ms: u32,
@@ -466,11 +467,9 @@ mod tests {
         assert_eq!(pool.len(), 2);
     }
 
-    /// Wire-format roundtrip: every `WorkerInfo` field survives JSON serde.
-    ///
-    /// `WorkerInfo` is the on-the-wire shape carried inside chitchat gossip
-    /// (spec §6.4.1 / §7.2); breaking serde compatibility would silently
-    /// drop fields on the receiver.
+    /// Every `WorkerInfo` field survives a JSON round trip, so no field is
+    /// skipped or renamed on one side only. Peers do not exchange this type:
+    /// the daemon fills it from mDNS records and its configuration.
     #[test]
     fn worker_info_json_roundtrip_preserves_all_fields() {
         use entangle_types::resource::{GpuBackend, GpuRequirement, NpuRequirement};

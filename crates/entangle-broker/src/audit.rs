@@ -290,8 +290,8 @@ impl AuditLog {
     }
 
     /// Filtered snapshot: retained events with `at >= since` and matching
-    /// `kind` (if `kind` is `Some`). Mainly intended for the operator-facing
-    /// `entangle perms log` command (Phase 2 CLI).
+    /// `kind` (if `kind` is `Some`). For code that holds the log, such as
+    /// tests; no command or RPC method reads it.
     pub fn filter(&self, since: SystemTime, kind: Option<AuditKind>) -> Vec<AuditEvent> {
         self.events
             .lock()

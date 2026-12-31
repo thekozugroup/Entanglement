@@ -31,6 +31,17 @@ my-plugin/
   src/lib.rs     a working `run`, wired up by entangle_plugin!
   README.md      the build/sign/load/invoke commands for this plugin
   .gitignore     target/, dist/
+  rust-toolchain.toml   the exact Rust release you are using now
+  Cargo.lock     the resolved dependencies (needs access to the SDK source)
+```
+
+`rust-toolchain.toml` names an exact release, for example `1.91.1`. rustup keeps
+that release apart from `stable`, even when both are the same version. If you
+have it only as `stable`, install it by its number, or the build stops with
+`ENTANGLE-E0943` (the message gives the complete command):
+
+```sh
+rustup toolchain install <release> --target wasm32-wasip2
 ```
 
 Useful flags (`entangle plugins new --help`):
@@ -38,10 +49,12 @@ Useful flags (`entangle plugins new --help`):
 | Flag | Meaning |
 |------|---------|
 | `--path <DIR>` | create in `<DIR>` instead of `./<name>` |
-| `--tier <1..3>` | declared tier ceiling (default `1`) |
+| `--tier <N>` | declared tier ceiling: 1–3 (default `1`), or 4–5 with `--native` (default `5`) |
+| `--native` | a native plugin, see [Native plugins](#native-tier-45-plugins) |
 | `--description <TEXT>` | manifest description |
 | `--sdk <SPEC>` | where to get `entangle-sdk` from (see below) |
 | `--force` | overwrite existing files |
+| `--no-lockfile` | do not create `Cargo.lock`; the build needs one (`cargo generate-lockfile`) |
 
 The name must match `^[a-z][a-z0-9-]{0,62}$` — the same rule the kernel applies
 to plugin ids. It is also the cargo crate name.
@@ -191,7 +204,8 @@ Each capability is a table; every key in it is checked. A key a capability
 does not take is refused (`ENTANGLE-E0203`), so a typo such as `host = …`
 for `hosts = …` can never silently drop a restriction; a malformed value is
 `ENTANGLE-E0202`. Every capability also accepts `rationale = "…"`, a string
-shown to the operator.
+that says why the plugin needs it. It is checked and kept in the signed
+manifest, but no command shows it to the operator yet.
 
 | Capability | Parameters |
 |---|---|
@@ -392,11 +406,13 @@ wrapper in `~/.cargo/config.toml` is not used. Commit before you build a release
 `provenance.json` names the git commit and says whether the source was exactly
 that commit, and `plugins verify --rebuild` checks both.
 
-These pin rules are hard errors for `entangle plugins build` only. When the
-CLI builds a catalog plugin for you (`plugins install NAME`, `quickstart`) or
-rebuilds a package for `plugins verify --rebuild`, a pin problem is printed
-as a warning and the build goes on; `verify --rebuild` still reports a
-toolchain different from the recorded one as its verdict.
+The compiler and cargo rules (`ENTANGLE-E0943`, `ENTANGLE-E0970`) are hard errors
+for `entangle plugins build` only. When the CLI builds a catalog plugin for you
+(`plugins install NAME`, `quickstart`) or rebuilds a package for `plugins verify
+--rebuild`, such a problem is printed as a warning and the build goes on; `verify
+--rebuild` still reports a toolchain different from the recorded one as its
+verdict. A missing `Cargo.lock` or, in a wasm plugin, a floating WIT version stops
+every build.
 
 Because the signature covers the manifest as well as the wasm, editing
 `dist/entangle.toml` after signing (raising the tier, adding a capability)
@@ -409,7 +425,8 @@ Flags (`entangle plugins build --help`):
 | `<DIR>` | project directory (default `.`) |
 | `--key <PEM>` | signing key (default `~/.entangle/identity.key`) |
 | `--out <DIR>` | output directory (default `<DIR>/dist`) |
-| `--wasm <FILE>` | package a pre-built artifact instead of running cargo: the lockfile, toolchain-pin and WIT-import rules are not applied (only `[build] wit_world` is checked), and `provenance.json` records `"prebuilt": true` |
+| `--wasm <FILE>` | package a pre-built artifact instead of running cargo: the lockfile and toolchain-pin rules are not applied, and of the WIT rule only `[build] wit_world` and the project's own `.wit` files are checked. `provenance.json` records `"prebuilt": true` |
+| `--bin <FILE>` | the same for a pre-built host executable of a native plugin |
 | `--target <TRIPLE>` | build target (default `wasm32-wasip2`) |
 | `--source-date-epoch <SECONDS>` | time in the signature, and `SOURCE_DATE_EPOCH` for the build. Overrides that variable; the default is 2024-01-01 |
 | `--threads <N>` | compress the archive with N threads (default 1). Prints a warning: with N > 1 the archive is **not bit-stable across thread counts**, so its sha256 and `.sig` differ from the default archive's. Contents are identical, except the thread count in `provenance.json` |
