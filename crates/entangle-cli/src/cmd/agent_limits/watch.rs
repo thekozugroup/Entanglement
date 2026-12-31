@@ -9,7 +9,6 @@
 use std::future::Future;
 use std::io;
 use std::thread::JoinHandle;
-use std::time::Duration;
 use tokio::sync::oneshot;
 
 /// Why the session was ended: at its limit, or because of this error.
@@ -17,7 +16,7 @@ pub(super) type Over = Result<(), String>;
 
 /// Between two looks at the agent.
 #[cfg(target_os = "linux")]
-const AGENT_INTERVAL: Duration = Duration::from_millis(100);
+const AGENT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The thread. Dropping it ends the group and waits for the thread.
 #[derive(Debug)]
@@ -141,7 +140,7 @@ mod tests {
     use std::future::{pending, ready};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     fn counter() -> (Arc<AtomicU32>, impl Fn() + Send + 'static) {
         let kills = Arc::new(AtomicU32::new(0));
