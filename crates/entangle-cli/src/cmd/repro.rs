@@ -1426,8 +1426,9 @@ pub struct ArchiveRecipe {
 
 /// The [`Provenance::schema`] this version writes. Schema 1 has no
 /// `workspace_digest`, `other_inputs`, `git_dirty`, `archive` or
-/// `build.crate_ids`, knows no `[patch]` directories, and its signed manifest has no computed `implied_tier`. [`verify_rebuild`] still
-/// rebuilds such a package the way it was built.
+/// `build.crate_ids`, knows no `[patch]` directories, and its signed manifest
+/// has no computed `implied_tier`. [`verify_rebuild`] still rebuilds such a
+/// package the way it was built.
 pub const PROVENANCE_SCHEMA: u32 = 2;
 
 /// `provenance.json`: how a package was built.
