@@ -70,7 +70,7 @@ async fn a_cpu_request_that_is_not_a_finite_nonnegative_number_is_refused() {
         ("-1e39", Some("ENTANGLE-E0605")),
         ("null", None),
         // Accepted: the next check is that the plugin is loaded.
-        ("0.5", None),
+        ("0.5", Some("ENTANGLE-E0293")),
     ] {
         let request = format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"compute/dispatch","params":{{

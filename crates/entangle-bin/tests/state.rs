@@ -231,6 +231,37 @@ fn daemon_refreshes_plugins_disabled_from_config() {
     assert!(!kernel.is_plugin_disabled(&id));
 }
 
+/// Loads and idle precompilation re-read config.toml at the same time: the list
+/// that was read last stays, also when an earlier read takes longer.
+#[test]
+fn an_older_list_of_disabled_plugins_does_not_replace_a_newer_one() {
+    let id: entangle_types::plugin_id::PluginId =
+        format!("{}/x@0.1.0", "aa".repeat(16)).parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let state = DaemonState::clone(&default_state()).with_config_path(path.clone());
+    // Takes much longer to parse than to read.
+    let other = format!("\"{}/y@0.1.0\",\n", "bb".repeat(16));
+    let old = format!("[plugins]\ndisabled = [\n{}]\n", other.repeat(40_000));
+    let new = format!("[plugins]\ndisabled = [\"{id}\"]\n");
+    // The new file has to appear after the slow read and before its end; how
+    // long that takes depends on the machine.
+    for wait_ms in [1, 2, 4, 8, 16, 32, 64, 128] {
+        std::fs::write(&path, &old).unwrap();
+        state.refresh_disabled_plugins();
+        assert!(!state.kernel.is_plugin_disabled(&id));
+        let slow = state.clone();
+        let slow = std::thread::spawn(move || slow.refresh_disabled_plugins());
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+        let next = dir.path().join("next.toml");
+        std::fs::write(&next, &new).unwrap();
+        std::fs::rename(&next, &path).unwrap();
+        state.refresh_disabled_plugins();
+        slow.join().unwrap();
+        assert!(state.kernel.is_plugin_disabled(&id), "after {wait_ms} ms");
+    }
+}
+
 /// Idle precompilation re-reads config.toml every minute, so a file that stays
 /// broken is reported once per cause.
 #[test]

@@ -225,7 +225,7 @@ pub async fn mesh_report(
                         .relay
                         .as_ref()
                         .map_or_else(String::new, |r| format!(", relay {r}"));
-                    format!("address book ([scheduler] peers{more}){relay}")
+                    format!("address book ([scheduler] peers or pairing{more}){relay}")
                 },
                 rtt_ms: None,
                 probe_error: None,

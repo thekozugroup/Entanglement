@@ -91,7 +91,9 @@ impl Client {
         if self.socket_path.as_os_str().is_empty() {
             entangle_fsutil::state_dir()?;
         }
-        if !self.socket_path.exists() {
+        // An error, such as a directory that this user may not enter, does not
+        // say that the socket is missing: connecting reports it.
+        if matches!(self.socket_path.try_exists(), Ok(false)) {
             return Err(RpcError::DaemonNotRunning(self.socket_path.clone()));
         }
 
@@ -120,10 +122,16 @@ impl Client {
                 })?
                 .map_err(|e| match e.kind() {
                     // A daemon that was killed leaves its socket file behind.
-                    ErrorKind::ConnectionRefused | ErrorKind::NotFound => {
+                    // A parent that is a file holds no socket either.
+                    ErrorKind::ConnectionRefused
+                    | ErrorKind::NotFound
+                    | ErrorKind::NotADirectory => {
                         RpcError::DaemonNotRunning(self.socket_path.clone())
                     }
-                    _ => e.into(),
+                    kind => {
+                        let socket = self.socket_path.display();
+                        std::io::Error::new(kind, format!("connecting to {socket}: {e}")).into()
+                    }
                 })?;
         let (rd, mut wr) = stream.into_split();
 
@@ -446,5 +454,24 @@ mod tests {
         std::thread::spawn(move || listener.accept().map(drop));
         let err = Client::new(&socket).version().await.unwrap_err();
         assert!(!matches!(err, RpcError::DaemonNotRunning(_)), "{err:?}");
+    }
+
+    /// Whether a daemon listens behind a path that cannot be looked up is not
+    /// known. A loop of links is such a path for root too, unlike a directory
+    /// without permission (tested with `entangle doctor`).
+    #[tokio::test]
+    async fn a_socket_that_cannot_be_looked_up_is_not_a_missing_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        std::os::unix::fs::symlink("state", &state).unwrap();
+        let err = Client::new(state.join("sock")).version().await.unwrap_err();
+        assert!(matches!(err, RpcError::Io(_)), "{err:?}");
+        assert!(err.to_string().contains("state/sock"), "{err}");
+
+        // A file in place of the state directory holds no socket.
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let err = Client::new(file.join("sock")).version().await.unwrap_err();
+        assert!(matches!(err, RpcError::DaemonNotRunning(_)), "{err:?}");
     }
 }

@@ -356,7 +356,7 @@ then a summary (`crates/entangle-cli/src/cmd/doctor.rs`):
 
 1. `identity` — `identity.key` present and parses as a valid Ed25519 keypair.
 2. `identity-perms` — mode is `0600` (unix only).
-3. `config` — `config.toml` absent (warns; defaults apply), or the whole file as the daemon loads it: every section and key, the value checks and the start-up checks (§26). **Fails** with `ENTANGLE-E0882` when the daemon would refuse it, and with `ENTANGLE-E0990` when `entangle agent run` would refuse a limit in `[agent]`. The multi-node rule is reported by `peers`, not here.
+3. `config` — `config.toml` absent (warns; defaults apply), or the whole file as the daemon loads it: every section and key, the value checks and the start-up checks (§26). **Fails** with `ENTANGLE-E0882` when the daemon would refuse it, and with `ENTANGLE-E0990` or `ENTANGLE-E0674` when `entangle agent run` would refuse a limit or a host in `[agent]`. The multi-node rule is reported by `peers`, not here.
 4. `keyring` — `keyring.toml` absent (ok) or usable, reporting trusted-publisher count. Fails with the reason when the file cannot be read or is damaged. `revoked-publishers` — the number of revoked publisher keys; **fails** if `revoked-publishers.toml` cannot be used, because every load is refused then and the daemon does not start (§13).
 5. `peers` — the number of trusted, observer and revoked peers in `peers.toml`; **warns** if `multi_node = true` but the file is absent or holds no trusted peer (daemon will refuse to start — see §5); **fails** if the file cannot be read or parsed, because every peer is refused then (§21a). `revoked-tokens` — the same check of `revoked-tokens.toml`, without which every remote request is refused.
 6. `dir-perms` — `~/.entangle/` is `0700` (unix only).
@@ -384,9 +384,10 @@ containment boundary. See [agents.md](agents.md#the-os-sandbox).
 `daemon-user` (after `daemon-version-match`) shows the user that owns the
 daemon's socket and **warns** if it is root: the daemon does not drop
 privileges, so run it as a user of its own. It is skipped when nothing listens
-on the socket. If this user may not connect to the socket, the row names its
-owner and says that it is not known whether a daemon runs. The daemon logs the same warning
-at start. The systemd unit and the container image set a user.
+on the socket. If this user may not connect to the socket, or its path cannot be
+looked up, the row **warns** that it is not known whether a daemon runs. It names
+the owner of the socket if this user may see it, otherwise the reason. The daemon
+logs the warning about root at start. The systemd unit and the container image set a user.
 `daemon-transports` compares the transports that the daemon runs with to `[mesh]
 transports` in `config.toml` and **warns** if they differ: the daemon reads them
 only when it starts. It is skipped when the daemon is not reachable.
@@ -479,7 +480,7 @@ canonical range table, maintained in
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
 | E0230–E0239 | Cosign requirement for plugins (`[trust] require_cosign`, §21): the program is missing, cannot run or does not finish in 60 s (E0230); the plugin has no cosign signature (E0231); cosign refused it, or the identity or issuer does not match (E0232); the settings name no identity or issuer, or are not valid (E0233). Each refuses the plugin. E0234–E0239 are reserved |
 | E0250–E0259 | The Docker plugin ([`plugins/docker`](../plugins/docker/README.md)): unusable `docker.toml` (E0250), malformed request (E0251), image not in the allowlist (E0252), container of another creator (E0253), mount refused (E0254), Docker unreachable (E0255), refused by Docker (E0256), unusable answer (E0257), too many containers (E0258), forbidden by the configuration (E0259) |
-| E0290–E0293 | Changes of `peers.toml` and `revoked-tokens.toml`: the file cannot be locked or belongs to another user (E0290) |
+| E0290–E0293 | Changes of `peers.toml` and `revoked-tokens.toml`: the file cannot be locked or belongs to another user (E0290). A task for a plugin that is not loaded on this node, which cannot reach another one (E0293). E0291 and E0292 are reserved |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
@@ -532,6 +533,7 @@ grep-able:
 | `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
 | `ENTANGLE-E0290` | `peers.toml` or `revoked-tokens.toml` cannot be locked, or it belongs to another user (for root: also a new file in another user's directory). It was not changed, so nothing was paired, trusted, removed or revoked. If the message names another owner, run the command as that user (§3). |
+| `ENTANGLE-E0293` | `compute/dispatch`: the plugin is not loaded on this node, and this node has no transport to another one that could run the task. Nothing was run. Load it with `entangle plugins load <directory>`. |
 | `ENTANGLE-E0400` | The scheduler was set to require remote execution (`strict_remote`) and chose a peer, but has no mesh transport. `entangled` and `entangle` do not set this. |
 | `ENTANGLE-E0401` | Task input exceeds the task's `max_input_bytes` (default 16 MiB). |
 | `ENTANGLE-E0402` | The task did not reach the chosen peer, or no intelligible answer came back: the address is unknown, the connection failed, the deadline passed, or the answer was damaged. Another node is tried while attempts are left (§11). |
@@ -563,7 +565,7 @@ grep-able:
 | `ENTANGLE-E0620`–`E0624`, `E0660`–`E0671` | MCP gateway and agent sessions — see [agents.md](agents.md). E0620 is retired. |
 | `ENTANGLE-E0672` | A native plugin was granted `net.lan` or `net.wan`, and this host cannot limit it to the granted destinations. The text names what is missing — see §12 |
 | `ENTANGLE-E0673` | The egress proxy of a native plugin or agent, or its listener, could not be set up. Nothing was started |
-| `ENTANGLE-E0674` | An entry of `--allow-host` or `[agent] allow_hosts` that cannot be used — see [agents.md](agents.md) |
+| `ENTANGLE-E0674` | An entry of `--allow-host` or `[agent] allow_hosts` that cannot be used — see [agents.md](agents.md). `entangle config set agent.allow_hosts` refuses such a value; `entangle config validate` and `entangle doctor` report one that is in `config.toml` |
 | `ENTANGLE-E0675` | Your own proxy (`HTTPS_PROXY`, `ALL_PROXY`, `HTTP_PROXY`) cannot be used for an agent session: only `http://` proxies are supported — see [agents.md](agents.md) |
 | `ENTANGLE-E0676` | A native plugin or agent asked for a destination that it was not granted. The program gets this text with HTTP status 403, or SOCKS5 reply 2; for a plugin the daemon also logs it |
 | `ENTANGLE-E0677` | The destination is allowed, but its name was not resolved or no connection was made (HTTP status 502, SOCKS5 reply 4) |
@@ -651,7 +653,7 @@ grep-able:
 | `ENTANGLE-E0990` | A limit in `[native]` or `[agent]` of `config.toml` is out of range. The message names the key and the range. With one in `[native]` the daemon does not start and a local kernel is not made (§12); one in `[agent]` stops `entangle agent run`, and `entangle config validate` and the `config` check of `entangle doctor` fail. |
 | `ENTANGLE-E0991` | All processes of one call of a native plugin together reached the memory limit (`[native] memory_mb`, or less if the manifest says so), and the kernel killed them (§12). Only with a control group that limits memory; otherwise the plugin itself sees a failed allocation. |
 | `ENTANGLE-E0993` | An agent session was ended because the agent and everything it started used up their CPU time (exit status 137); see [agents.md](agents.md#limits-of-a-session). |
-| `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, also in a `[target.'cfg(…)']` table, `build.target` for a native plugin), or `paths` in the project's configuration names a directory that is not a package. The message lists file and setting. Move it into the project or remove it (§19). A warning for `plugins install NAME`, `quickstart` and `verify --rebuild`. |
+| `ENTANGLE-E0970` | `plugins build`: a cargo configuration file above the project's workspace root, or in `$CARGO_HOME`, has a setting that would change the package and that the build cannot override (`[profile.release]`, `[patch]`, `paths`, the wasm target's `linker`, also in a `[target.'cfg(…)']` table, `build.target` for a native plugin), or `paths` in the project's configuration names a directory that is not a package. The message lists file and setting. Move it into the project or remove it (§19). For `plugins install NAME`, `quickstart` and `verify --rebuild` a setting outside the project is only a warning; a directory in `paths` that is not a package is an error for them too. |
 | `ENTANGLE-E0971` | `plugins build`: `SOURCE_DATE_EPOCH` or `--source-date-epoch` is not a number of seconds since 1970 (or is after the year 9999). Nothing was built (§19). |
 | `ENTANGLE-E0972` | A package build could not run rustc with its own crate identities: the compiler could not be started, cargo passed its arguments in a file, or the identity scheme is unknown (§19). |
 | `ENTANGLE-E0973` | `plugins build`: the `Cargo.toml` in the given directory is not a package (a workspace root without `[package]`). Name the plugin's own directory (§19). |
@@ -1683,7 +1685,7 @@ stays refused until you lift the revocation:
 - A running daemon unloads all plugins of the key at once, one
   `ENTANGLE-W0950` in its log for each. New calls fail from then on. A new
   `entangle compute dispatch` of such a plugin fails too (`ENTANGLE-E0951`,
-  or `plugin not loaded` when this node has no transport to a peer), also when
+  or `ENTANGLE-E0293` when this node has no transport to a peer), also when
   a peer has the plugin loaded, and a task that was sent does not go on to
   another node. Calls and
   streams that are running have 10 seconds to finish, all at the same time;
@@ -2375,14 +2377,14 @@ Trusted peers (2)
   desk  7a21…  [trusted]
     reachability: local, iroh
     mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
-    iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
+    iroh       192.168.1.31:41641  address book ([scheduler] peers or pairing)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
       skipped tailscale: not running on this node
     worker: 16 core(s), 64.0 GiB, GPU cuda, 24.0 GiB; 16 task slot(s), 2 running, 1 of them from this node; cost 1; reported 8s ago
       plugins: 0f3c…/thumbnail@1.2.0
   ghost  c0de…  [trusted]
     no path: no transport currently knows how to reach this peer
-    hint: is the peer on the same LAN with mDNS allowed?; add its address under [scheduler] peers; is it online in the tailnet and running entangled?
+    hint: is the peer on the same LAN with mDNS allowed?; add its address under [scheduler] peers, or pair with it again if both devices use relays; is it online in the tailnet and running entangled?
 
 Probe: 1 of 2 trusted peer(s) answered
 ```
@@ -2394,7 +2396,7 @@ candidate count; "began" is when the daemon confirmed the state, which for the
 state found at its start is shortly after that start)
 when `mesh.tailscale` runs, and for every paired peer (trusted or observer,
 not revoked) each path a transport currently knows: an mDNS sighting, an iroh address-book entry
-(`[scheduler] peers`), a tailscale candidate. Untrusted mDNS sightings are only
+(`[scheduler] peers` or pairing), a tailscale candidate. Untrusted mDNS sightings are only
 counted. When `peers.toml` cannot be used, the report says why
 (`peer_store_error` in the JSON) and lists no peer.
 
@@ -2404,7 +2406,7 @@ not reachable, by the rule of `entangle mesh routes` (§29).
 Each trusted peer also has a `route:` line: the transports remote dispatch
 would try for it right now, in order (§20), the transports it would skip and
 why (`tailscale: tailnet stopped (NeedsLogin)`, `iroh: not in the address
-book ([scheduler] peers)`, `... [mesh.overrides]`), and the transport the
+book ([scheduler] peers or pairing)`, `... [mesh.overrides]`), and the transport the
 last successful dispatch or stream to it used (the peer record's chosen
 transport). It is absent when this node dispatches nothing remotely.
 
@@ -2485,6 +2487,11 @@ line (`seq`, `unix_ms`, `level`, `target`, `event`, `message`, `fields`).
 `next_cursor` and `wait_ms` (the daemon holds the request up to 25 s, never
 more than 30 s, until a matching line arrives). Ctrl-C ends it with status 0.
 If lines were evicted before they were read, a notice is printed on stderr.
+
+When the reader of the output goes away (`entangle logs scheduler | head -1`),
+`entangle logs` ends with status 0, and so do `--help` and `--version`. Other
+`entangle` commands end without a message too, but with status 141, as a program
+does that SIGPIPE ended.
 
 Bounds and limits:
 
@@ -2833,7 +2840,9 @@ before any signature work. A `SemanticEquivalent` metric package is a plugin
 too: the daemon refuses to load a listed metric id (`ENTANGLE-E0310` wrapping
 `ENTANGLE-E0759`) when a task names it with `--metric-dir`. The daemon
 re-reads the list from `config.toml` before every `plugins load` and every
-metric load, so the commands below take effect without a restart; an unreadable `config.toml` keeps the previous list (a broken edit
+metric load, so the commands below take effect without a restart. A `plugins load`
+reads it again before the plugin goes live, so a plugin that is disabled while it is
+compiled is refused too; a hot reload whose `migrate` hook (§25) has started is not. An unreadable `config.toml` keeps the previous list (a broken edit
 never re-enables a plugin) and is logged once per cause.
 
 ```bash
@@ -3270,7 +3279,11 @@ normalised and zstd uses fixed parameters.
   rustc through the `entangle` executable, which replaces the value by a hash of the package
   name and version, crate name, crate types, target and features. The same hash in the
   path of code that a build script generates (`OUT_DIR`) is remapped. `provenance.json` names the scheme (`"crate_ids": "entangle-crate-ids-1"`). The build
-  uses `entangle-package/` in cargo's target directory, apart from ordinary builds.
+  uses `entangle-package/` in cargo's target directory, apart from ordinary builds, and marks
+  it with a `CACHEDIR.TAG` as cargo does. Source digests leave directories with this file out.
+  The build does not add the file to a target directory that already holds other files. If the
+  target directory of a project in a subdirectory of its path dependency has no `CACHEDIR.TAG`,
+  its contents count as source of that dependency: run `cargo clean` in the project once.
   Not covered: code that stores `env!("OUT_DIR")` or `env!("CARGO_MANIFEST_DIR")` as text
   contains that path, and packages that `Cargo.lock` lists with one name and version from
   two sources keep cargo's value.
@@ -3373,7 +3386,10 @@ normalised and zstd uses fixed parameters.
   optional `[signature]` section (`ENTANGLE-E0105`), as an install does.
   With `--clone` the source is a fresh local clone of the git repository that holds
   `--source`, at the recorded commit; changes in the working directory do not matter then.
-  The clone is made below `~/.entangle` and removed afterwards. A cargo configuration or
+  The clone is made in `~/.entangle/.verify-clone-*` and removed afterwards. If the command
+  is interrupted, the directory stays until the next run with `--clone`, which removes every
+  clone whose `entangle` process has ended. It does not check whether a `cargo` that this
+  process started still works there. A cargo configuration or
   toolchain file in a directory above it is refused (`ENTANGLE-E0974`), except the one in
   `$CARGO_HOME`.
   **A rebuild runs code**: the build scripts and macros of the source and of its dependencies,
@@ -3825,7 +3841,7 @@ the task or stream server.
 | `... the endpoint failed to start: ...` | The reason is in the text, usually a `[scheduler] bind` port that another program uses. The daemon goes on trying. |
 | `... iroh: ...` times out and the peer is behind another router | Its address needs a relay: copy it again from `entangle diag mesh` on the peer, with the `?relay=` part. |
 | `... iroh: ... its address ... is IPv6, and this endpoint has no IPv6 socket ...` | `[scheduler] bind` names only an IPv4 address, or this machine has no IPv6. See *IPv4 and IPv6* above. |
-| `... iroh: not in the address book ([scheduler] peers)` | Add the peer's long address under `[scheduler] peers` (it must also be trusted). |
+| `... iroh: not in the address book ([scheduler] peers or pairing)` | Add the long address of the peer under `[scheduler] peers` (it must also be trusted). If both devices use relays, pairing again also stores the address. |
 | `ENTANGLE-E0431 ... tailscale: ... rejected us (we are not in its allowlist)` | The peer runs `entangle-on-top` and has not trusted this node: pair the two (`entangle pair`) or `entangle mesh trust` this node on the peer. |
 | `... does not serve entangle/scheduler/1 over mesh.tailscale` | The peer's tailnet listener predates this release (it answered without protocol selection). Upgrade it; until then the router falls back to the next transport. |
 | Traffic uses a slower transport than expected | Check the `route:` line in `entangle diag mesh` (order, skips, last used) and `[mesh] preferred` / `[mesh.overrides]`. A connect failure on the first candidate (e.g. a stale tailnet address) silently falls back; `RUST_LOG=entangle_scheduler=debug` logs each failed attempt. |

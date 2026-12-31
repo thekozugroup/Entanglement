@@ -236,12 +236,16 @@ async fn init_and_doctor_tell_when_the_daemon_needs_a_restart() {
 #[test]
 fn a_closed_output_ends_the_command_quietly() {
     let dir = tempfile::tempdir().unwrap();
-    for args in [
-        &["init", "--headless"][..],
-        &["version"],
-        &["completions", "bash"],
+    for (args, status) in [
+        (&["init", "--headless"][..], 141),
+        (&["version"], 141),
+        (&["completions", "bash"], 141),
+        // clap prints these and ignores a failed write.
+        (&["--help"], 0),
+        (&["--version"], 0),
     ] {
-        closed_output(dir.path(), args);
+        let stderr = with_closed_output(dir.path(), args, status);
+        assert_eq!(stderr, "", "{args:?}");
     }
     for file in ["identity.key", "config.toml", "peers.toml", "keyring.toml"] {
         let path = dir.path().join(".entangle").join(file);
@@ -254,11 +258,16 @@ fn closed_output(home: &Path, args: &[&str]) {
     assert_eq!(stderr_with_closed_output(home, args), "", "{args:?}");
 }
 
+/// Its messages, for a command that also prints some.
 fn stderr_with_closed_output(home: &Path, args: &[&str]) -> String {
+    with_closed_output(home, args, 141)
+}
+
+fn with_closed_output(home: &Path, args: &[&str], status: i32) -> String {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let out = command(home, args).stdout(writer).output().unwrap();
-    assert_eq!(out.status.code(), Some(141), "{args:?}");
+    assert_eq!(out.status.code(), Some(status), "{args:?}");
     text(&out)
 }
 

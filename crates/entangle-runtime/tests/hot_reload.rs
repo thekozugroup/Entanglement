@@ -6,7 +6,7 @@
 
 use entangle_observability::{catalog::names, Registry};
 use entangle_runtime::{
-    Kernel, KernelConfig, LifecyclePhase, LoadOptions, NativeConfig, RuntimeError,
+    Kernel, KernelConfig, LifecyclePhase, LoadOptions, MaxTierChange, NativeConfig, RuntimeError,
 };
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use entangle_types::plugin_id::PluginId;
@@ -1116,4 +1116,90 @@ fn two_long_calls(k: &Arc<Kernel>, id: &PluginId) -> Vec<tokio::task::JoinHandle
             })
         })
         .collect()
+}
+
+/// The list of disabled plugins is looked up again when the plugin goes live,
+/// without any help of the caller. The refused load leaves nothing behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_disabled_during_its_load_does_not_go_live() {
+    let f = Fixture::new();
+    let dir = f.package("hello", "0.1.0", HELLO, 1, "");
+    let id = f.id("hello", "0.1.0");
+    let mut events = f.kernel.bus().subscribe();
+
+    // A change of the ceiling that is still being saved keeps every load
+    // from going live. The ceiling stays as it is.
+    let (saving, is_saving) = tokio::sync::oneshot::channel();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let k = f.kernel.clone();
+    let change = tokio::spawn(async move {
+        let same = MaxTierChange::to(k.max_tier_allowed());
+        k.change_max_tier(same, |_| async {
+            saving.send(()).unwrap();
+            finished.await.map_err(|e| e.to_string())
+        })
+        .await
+        .map(drop)
+    });
+    is_saving.await.unwrap();
+    let k = f.kernel.clone();
+    let load = tokio::spawn(async move { k.load_plugin_from_dir(&dir).await });
+    while events.recv().await.unwrap().payload.phase != LifecyclePhase::Registered {}
+    f.kernel.set_disabled_plugins([id.to_string()]);
+    finish.send(()).unwrap();
+    change.await.unwrap().unwrap();
+
+    let e = load.await.unwrap().unwrap_err();
+    assert!(matches!(e, RuntimeError::PluginDisabled(_)), "{e}");
+    assert!(f.kernel.list_plugins().is_empty());
+    assert!(f.kernel.broker().registered_tiers().is_empty());
+}
+
+/// The caller is asked again after the compilation, so that it can bring the
+/// list of disabled plugins up to date. A reload is refused before the
+/// `migrate` hook; once the hook has run, the new version goes live.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_asks_again_after_the_compilation() {
+    let f = Fixture::new();
+    let k = &f.kernel;
+    let caps = "\"storage.local\" = { mode = \"rw\" }";
+    let v1 = f.package("probe", "0.1.0", PROBE, 1, caps);
+    let v2 = f.package("probe", "0.2.0", PROBE, 1, caps);
+    let (id1, id2) = (f.id("probe", "0.1.0"), f.id("probe", "0.2.0"));
+    let opts = LoadOptions::default();
+    // Disables `id` as soon as it is registered, which is before it is compiled.
+    let disable = |id: &PluginId| {
+        let id = id.clone();
+        move || {
+            if k.broker().registered_tiers().iter().any(|(p, _)| *p == id) {
+                k.set_disabled_plugins([id.to_string()]);
+            }
+            Ok(())
+        }
+    };
+    let e = k.load_plugin_if(&v1, opts, None, &disable(&id1)).await;
+    assert!(matches!(e, Err(RuntimeError::PluginDisabled(_))), "{e:?}");
+    assert!(k.list_plugins().is_empty());
+    assert!(k.broker().registered_tiers().is_empty());
+
+    k.set_disabled_plugins([]);
+    k.load_plugin_from_dir(&v1).await.unwrap();
+    let e = k.load_plugin_if(&v2, opts, None, &disable(&id2)).await;
+    assert!(matches!(e, Err(RuntimeError::PluginDisabled(_))), "{e:?}");
+    assert_eq!(k.list_plugins(), std::slice::from_ref(&id1));
+    assert_eq!(k.broker().registered_tiers().len(), 1);
+    let data = f.root.join("data/plugins").join(&id1.publisher);
+    let migrated = data.join(&id1.name).join("migrated");
+    assert!(!migrated.exists(), "the hook of a refused version ran");
+
+    k.set_disabled_plugins([]);
+    let disable_late = || {
+        if migrated.exists() {
+            k.set_disabled_plugins([id2.to_string()]);
+        }
+        Ok(())
+    };
+    let done = k.load_plugin_if(&v2, opts, None, &disable_late).await;
+    assert!(done.unwrap().replaced.unwrap().migrated);
+    assert_eq!(k.list_plugins(), std::slice::from_ref(&id2));
 }

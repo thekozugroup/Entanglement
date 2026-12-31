@@ -780,7 +780,7 @@ async fn validate() -> Result<i32> {
     let cfg = checked_config()?;
     // Not in `checked_config`: `config reload` changes what the daemon does, and
     // the daemon ignores these values.
-    crate::cmd::agent_limits::SessionLimits::check(&cfg.agent).with_context(|| {
+    crate::cmd::agent::check_config(&cfg.agent).with_context(|| {
         format!(
             "`entangle agent run` would refuse {}",
             config::config_path().display()

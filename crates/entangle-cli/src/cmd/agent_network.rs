@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use entangle_agent_host::adapters::Adapter;
+use entangle_bin::config::AgentSection;
 use entangle_sandbox::egress::{
     EgressHost, EgressLimits, EgressOptions, EgressScope, Refusals, UpstreamProxy,
 };
@@ -55,16 +56,29 @@ pub(crate) fn options(adapter: &dyn Adapter, flags: &[String]) -> Result<EgressO
     Ok(options)
 }
 
+/// Whether `agent run` would accept the hosts in `[agent]`.
+pub(crate) fn check(config: &AgentSection) -> Result<()> {
+    user_hosts(&config.allow_hosts, CONFIGURED).map(drop)
+}
+
+/// The name of the setting in messages.
+const CONFIGURED: &str = "[agent] allow_hosts";
+
+/// The entries that the user wrote at `place`.
+fn user_hosts(entries: &[String], place: &str) -> Result<Vec<EgressHost>> {
+    entries
+        .iter()
+        .map(|entry| EgressHost::for_user(entry).map_err(|e| anyhow::anyhow!("{place}: {e}")))
+        .collect()
+}
+
 fn scope(adapter: &dyn Adapter, configured: &[String], flags: &[String]) -> Result<EgressScope> {
     let mut hosts = Vec::new();
     for host in adapter.api_hosts() {
         hosts.push(EgressHost::public(host.parse()?));
     }
-    for (entries, place) in [(configured, "[agent] allow_hosts"), (flags, "--allow-host")] {
-        for entry in entries {
-            hosts.push(EgressHost::for_user(entry).map_err(|e| anyhow::anyhow!("{place}: {e}"))?);
-        }
-    }
+    hosts.extend(user_hosts(configured, CONFIGURED)?);
+    hosts.extend(user_hosts(flags, "--allow-host")?);
     Ok(EgressScope { lan: false, hosts })
 }
 

@@ -197,7 +197,7 @@ pub(crate) fn read_named(
 
 /// The names of the environment variables that `text` refers to, as
 /// `${VAR}`, `${VAR:-default}` or `{env:VAR}`.
-pub fn env_references(text: &str) -> BTreeSet<String> {
+fn env_references(text: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for open in ["${", "{env:"] {
         for (at, _) in text.match_indices(open) {

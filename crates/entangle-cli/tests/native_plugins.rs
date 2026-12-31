@@ -79,13 +79,16 @@ fn scaffold_build_trust_and_load_a_native_plugin() {
     init(&home);
     let proj = tmp.path().join("my-native");
 
-    entangle(&home)
+    let new = entangle(&home)
         .args(["plugins", "new", "my-native", "--native", "--path"])
         .arg(&proj)
         .assert()
         .success()
         .stdout(predicate::str::contains("runtime:    native"));
     assert!(proj.join("src/main.rs").exists());
+    // A native plugin is built for the host: the steps name no wasm target.
+    let steps = String::from_utf8_lossy(&new.get_output().stdout).into_owned();
+    assert!(!steps.contains("wasm32"), "{steps}");
 
     let built = entangle(&home)
         .args(["plugins", "build"])
