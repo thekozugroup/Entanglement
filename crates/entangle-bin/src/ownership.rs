@@ -150,6 +150,15 @@ impl DaemonLock {
         Self::take(default_socket).await.map(Some)
     }
 
+    /// Own the state directory of `default_socket` (`~/.entangle/sock`) for a
+    /// command that must not run beside a daemon. The lock is held by a daemon
+    /// from before it reads any state, also while it is not listening yet and
+    /// when it serves another socket. A socket that a dead daemon left is not
+    /// touched.
+    pub async fn for_command(default_socket: &Path) -> Result<Self, OwnershipError> {
+        Self::take(default_socket).await
+    }
+
     /// The socket path this lock is for.
     pub fn socket(&self) -> &Path {
         &self.socket
