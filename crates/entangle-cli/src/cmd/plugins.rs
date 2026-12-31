@@ -1142,18 +1142,15 @@ impl OutputSink {
     /// Deliver `output`, reporting where it went when that is not obvious.
     pub(crate) fn write(&self, output: &[u8]) -> anyhow::Result<()> {
         match self {
-            Self::Pretty => write_readable(
+            Self::Pretty => crate::output::written(write_readable(
                 output,
                 &mut std::io::stdout().lock(),
                 &mut std::io::stderr().lock(),
-            )
-            .context("writing output to stdout"),
+            )),
             Self::RawStdout => {
                 use std::io::Write as _;
                 let mut out = std::io::stdout().lock();
-                out.write_all(output).context("writing output to stdout")?;
-                out.flush().context("flushing stdout")?;
-                Ok(())
+                crate::output::written(out.write_all(output).and_then(|()| out.flush()))
             }
             Self::File(path) => {
                 std::fs::write(path, output)
