@@ -342,6 +342,42 @@ fn atc_rel_1_missing_cosign_is_an_error_not_a_pass() {
         .stderr(predicate::str::contains("not found"));
 }
 
+/// A `cosign` that is found through `PATH` runs only from a directory that
+/// does not depend on the working directory and that not every user can write
+/// to. The stand-in would accept the release.
+#[test]
+fn atc_rel_1_a_replaceable_cosign_is_not_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = fixture();
+    f.trust_as_release_key();
+    let (mut c, log) = f.verify(&[]);
+    c.assert().success();
+    std::fs::remove_file(&log).unwrap();
+    // The other directories stay, for the tools the stand-in uses.
+    let others: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|d| !d.join("cosign").exists())
+        .collect();
+    let refused = |first: &Path, why: &str| {
+        let path = std::iter::once(first.to_owned()).chain(others.clone());
+        let (mut c, _) = f.verify(&[]);
+        c.env("PATH", std::env::join_paths(path).unwrap())
+            .current_dir(f.bin_dir.path().parent().unwrap())
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains("PASS").not())
+            .stderr(predicate::str::contains("ENTANGLE-E0845"))
+            .stderr(predicate::str::contains(why));
+        assert!(!log.exists(), "cosign must not have been run");
+    };
+    refused(
+        Path::new(f.bin_dir.path().file_name().unwrap()),
+        "not found",
+    );
+    let open = std::fs::Permissions::from_mode(0o777);
+    std::fs::set_permissions(f.bin_dir.path(), open).unwrap();
+    refused(f.bin_dir.path(), "every user");
+}
+
 #[test]
 fn atc_rel_1_cosign_path_and_identity_are_configurable() {
     let f = fixture();

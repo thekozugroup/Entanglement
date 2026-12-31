@@ -26,9 +26,9 @@
 //! missing, cannot run or does not finish in time, a package without a
 //! bundle, and settings that name no identity or issuer.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Seek as _};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -115,8 +115,9 @@ pub enum Issuer<'a> {
 /// lookup is stricter than the one of a shell: directories in `PATH` that
 /// are not absolute are left out, because they depend on the working
 /// directory, and a file that every user of the machine could replace is
-/// refused. An owner other than the caller is accepted: package managers
-/// install programs under their own user.
+/// refused: see [`check_way`]. An owner other than the caller is accepted:
+/// package managers install programs under their own user. A group that can
+/// write is accepted for the same reason.
 pub fn locate(program: &Path) -> std::io::Result<PathBuf> {
     locate_in(program, &std::env::var_os("PATH").unwrap_or_default())
 }
@@ -133,23 +134,86 @@ fn locate_in(program: &Path, search_path: &OsStr) -> std::io::Result<PathBuf> {
                 .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
         .ok_or(std::io::ErrorKind::NotFound)?;
-    let real = std::fs::canonicalize(&found)?;
-    for path in [found.parent(), Some(&real), real.parent()]
-        .into_iter()
-        .flatten()
-    {
-        if std::fs::metadata(path)?.permissions().mode() & 0o002 != 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "{} is not used, because every user of this machine can write to {}",
-                    found.display(),
-                    path.display()
-                ),
+    check_way(&found).map_err(|(why, path)| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not used, because {why} {}",
+                found.display(),
+                path.display()
+            ),
+        )
+    })?;
+    // Not the resolved path: a version manager installs links to one program
+    // that looks at the name it was started with.
+    Ok(found)
+}
+
+/// Links followed on the way to one program, as many as Linux follows.
+const MAX_LINKS: usize = 40;
+
+/// Refuse `file` (absolute) when every user of the machine could put another
+/// program in its place: by writing to it, to a directory that holds it or a
+/// link on the way to it, or to a directory above one of these.
+///
+/// A directory above may be writable for everyone when it is sticky, as
+/// `/tmp` is: others cannot remove or rename what they do not own there. What
+/// it holds must then belong to the caller or root, because another user
+/// could have made it.
+fn check_way(file: &Path) -> Result<(), (String, PathBuf)> {
+    let unreadable = |path: &Path, e: std::io::Error| (format!("{e}:"), path.to_owned());
+    let parts = |path: &Path| -> Vec<OsString> {
+        path.components()
+            .rev()
+            .map(|c| c.as_os_str().to_owned())
+            .collect()
+    };
+    // Holds no link: each one is replaced by where it leads.
+    let mut here = PathBuf::from("/");
+    let mut rest = parts(file);
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            here.pop();
+            continue;
+        }
+        let entry = here.join(&part);
+        if entry == here {
+            continue; // The root.
+        }
+        let meta = std::fs::symlink_metadata(&entry).map_err(|e| unreadable(&entry, e))?;
+        let dir = std::fs::metadata(&here).map_err(|e| unreadable(&here, e))?;
+        if dir.mode() & 0o002 != 0 {
+            let is_program = rest.is_empty();
+            if is_program || dir.mode() & 0o1000 == 0 {
+                return Err(("every user of this machine can write to".into(), here));
+            }
+            if meta.uid() != 0 && meta.uid() != rustix::process::geteuid().as_raw() {
+                return Err(("another user of this machine owns".into(), entry));
+            }
+        }
+        if !meta.is_symlink() {
+            here = entry;
+            continue;
+        }
+        links += 1;
+        if links > MAX_LINKS {
+            return Err((
+                "there are too many links on the way to it, such as".into(),
+                entry,
             ));
         }
+        let target = std::fs::read_link(&entry).map_err(|e| unreadable(&entry, e))?;
+        if target.is_absolute() {
+            here = PathBuf::from("/");
+        }
+        rest.extend(parts(&target));
     }
-    Ok(found)
+    let program = std::fs::metadata(&here).map_err(|e| unreadable(&here, e))?;
+    if program.mode() & 0o002 != 0 {
+        return Err(("every user of this machine can write to".into(), here));
+    }
+    Ok(())
 }
 
 /// Run `cosign verify-blob` for `blob` and its `bundle`. A plain name in
@@ -433,6 +497,38 @@ mod tests {
         mode(&open, 0o755);
         mode(&open.join("cosign"), 0o777);
         refused(&open, &real_open.join("cosign"));
+        mode(&open.join("cosign"), 0o755);
+
+        // A link on the way to the program, or a directory on the way to the
+        // link, that every user could replace.
+        let chain = dir("chain");
+        std::os::unix::fs::symlink("../links/cosign", chain.join("cosign")).unwrap();
+        let real_links = std::fs::canonicalize(&links).unwrap();
+        find(&[&chain]).unwrap();
+        mode(&links, 0o777);
+        refused(&chain, &real_links);
+        mode(&links, 0o755);
+        let above = dir("above");
+        let inner = above.join("bin");
+        std::fs::create_dir(&inner).unwrap();
+        mode(&inner, 0o755);
+        std::os::unix::fs::symlink(open.join("cosign"), inner.join("cosign")).unwrap();
+        let real_above = std::fs::canonicalize(&above).unwrap();
+        find(&[&inner]).unwrap();
+        mode(&above, 0o777);
+        refused(&inner, &real_above);
+        // Sticky: nobody else can replace what is ours in it.
+        mode(&above, 0o1777);
+        find(&[&inner]).unwrap();
+        if rustix::process::geteuid().is_root() {
+            std::os::unix::fs::chown(&inner, Some(12345), None).unwrap();
+            refused(&inner, &real_above.join("bin"));
+        }
+        // A loop ends with an error instead of running for ever.
+        let around = dir("around");
+        std::os::unix::fs::symlink("cosign", around.join("cosign")).unwrap();
+        assert!(check_way(&around.join("cosign")).is_err());
+
         // A path is the caller's own choice.
         let path = open.join("cosign");
         assert_eq!(locate_in(&path, OsStr::new("")).unwrap(), path);
