@@ -377,9 +377,10 @@ containment boundary. See [agents.md](agents.md#the-os-sandbox).
 `daemon-user` (after `daemon-version-match`) shows the user that owns the
 daemon's socket and **warns** if it is root: the daemon does not drop
 privileges, so run it as a user of its own. It is skipped when nothing listens
-on the socket. If this user may not connect to the socket, the row names its
-owner and says that it is not known whether a daemon runs. The daemon logs the same warning
-at start. The systemd unit and the container image set a user.
+on the socket. If this user may not connect to the socket, or its path cannot be
+looked up, the row **warns** that it is not known whether a daemon runs. It names
+the owner of the socket if this user may see it, otherwise the reason. The daemon
+logs the warning about root at start. The systemd unit and the container image set a user.
 `daemon-transports` compares the transports that the daemon runs with to `[mesh]
 transports` in `config.toml` and **warns** if they differ: the daemon reads them
 only when it starts. It is skipped when the daemon is not reachable.

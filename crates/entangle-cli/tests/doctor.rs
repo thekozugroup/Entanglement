@@ -457,6 +457,64 @@ fn doctor_does_not_claim_a_daemon_behind_a_socket_it_may_not_use() {
     );
 }
 
+/// A socket path that leads in a circle, or through a link into a directory
+/// that this user may not enter, does not tell whether a daemon runs. The owner
+/// of the link is not shown as the owner of the socket.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_does_not_take_a_link_for_the_socket() {
+    use std::os::unix::{
+        fs::{symlink, MetadataExt as _},
+        process::CommandExt as _,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    let other = dir.path().join("other");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir(&other).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(other.join("sock")).unwrap();
+    let root = fs::metadata(&state).unwrap().uid() == 0;
+    for path in [dir.path(), &state] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let socket = state.join("sock");
+    let shown = [
+        ("sock", "Too many levels of symbolic links"),
+        ("../other/sock", "Permission denied"),
+    ]
+    .map(|(target, reason)| {
+        let _ = fs::remove_file(&socket);
+        symlink(target, &socket).unwrap();
+        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"));
+        if root {
+            // Root may enter every directory: run as somebody else.
+            cmd.uid(65534).gid(65534);
+        }
+        let out = cmd
+            .arg("doctor")
+            .env("HOME", dir.path())
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        (reason, String::from_utf8_lossy(&out.stdout).into_owned())
+    });
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+
+    for (reason, text) in shown {
+        let row = |name: &str| text.lines().find(|l| l.contains(name)).expect(&text);
+        assert!(row("daemon-reachable").contains(reason), "{text}");
+        let user = row("daemon-user");
+        assert!(
+            user.contains("[warn]") && user.contains("not known whether a daemon runs"),
+            "{user}"
+        );
+        assert!(user.contains(reason), "{user}");
+        assert!(!user.contains("belongs to"), "{user}");
+    }
+}
+
 /// The state directory of another user, which this user may not enter, tells
 /// neither that no daemon runs nor that the identity is missing.
 #[cfg(target_os = "linux")]
