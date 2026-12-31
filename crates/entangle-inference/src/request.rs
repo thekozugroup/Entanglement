@@ -55,10 +55,13 @@ fn invalid(reason: impl Into<String>) -> InferenceError {
 }
 
 /// Where a JSON error is. serde_json quotes the offending value or key in its
-/// own message, which could be a part of the prompt.
+/// own message, which could be a part of the prompt. It does not tell the
+/// causes of a `Data` error apart in another way, so the text names them all.
 pub(crate) fn json_error(e: &serde_json::Error) -> String {
     let what = match e.classify() {
-        serde_json::error::Category::Data => "unknown key, or a value of the wrong type",
+        serde_json::error::Category::Data => {
+            "an unknown, missing or repeated key, or a value of the wrong type"
+        }
         _ => "not valid JSON",
     };
     format!("{what} at line {} column {}", e.line(), e.column())
@@ -149,6 +152,17 @@ mod tests {
                 "top_p": 1.0,
             })
         );
+    }
+
+    #[test]
+    fn the_message_covers_missing_and_repeated_keys() {
+        for input in [
+            r#"{"messages":[{"content":"hi"}]}"#,
+            r#"{"prompt":"a","prompt":"b"}"#,
+        ] {
+            let err = body(input).expect_err(input);
+            assert!(err.contains("missing or repeated key"), "{input}: {err}");
+        }
     }
 
     /// The operator decides the model and the shape of the response; the

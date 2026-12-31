@@ -1001,6 +1001,8 @@ impl Default for RuntimeConfig {
 /// max_response_bytes = 16777216         # as sent by the server, per request
 /// max_tokens = 4096                     # most tokens one request may ask for
 /// timeout_secs = 600                    # longest time for one request
+/// server_uid = 998                      # user that runs the server, if it is
+///                                       # neither root nor the daemon's user
 /// ```
 ///
 /// The daemon checks the section at startup when it is enabled
@@ -1025,6 +1027,11 @@ pub struct InferenceSection {
     pub max_tokens: u32,
     /// Longest time one request may take, in seconds.
     pub timeout_secs: u64,
+    /// User id that runs the server. Unset: root or the user of the daemon.
+    /// A server of another user gets no request (`ENTANGLE-E0594`, Linux
+    /// only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_uid: Option<u32>,
 }
 
 impl Default for InferenceSection {
@@ -1039,6 +1046,7 @@ impl Default for InferenceSection {
             max_response_bytes: d.max_response_bytes,
             max_tokens: d.max_tokens,
             timeout_secs: d.timeout.as_secs(),
+            server_uid: d.server_uid,
         }
     }
 }
@@ -1061,6 +1069,7 @@ impl InferenceSection {
             max_response_bytes: self.max_response_bytes,
             max_tokens: self.max_tokens,
             timeout: std::time::Duration::from_secs(self.timeout_secs),
+            server_uid: self.server_uid,
         })
         .map(Some)
     }
@@ -1662,6 +1671,12 @@ max_tier_allowed = 2
         on.validate().unwrap();
         let adapter = on.runtime.inference.adapter().unwrap().expect("enabled");
         assert_eq!(adapter.models(), ["a", "b"]);
+        let other_user = parse("enabled = true\nmodels = [\"a\"]\nserver_uid = 998\n");
+        let adapter = other_user.runtime.inference.adapter().unwrap();
+        assert!(
+            format!("{adapter:?}").contains("server_uid: Some(998)"),
+            "{adapter:?}"
+        );
 
         for (body, code) in [
             ("", "E0582"),

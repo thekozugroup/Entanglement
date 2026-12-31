@@ -29,6 +29,9 @@ pub struct InferenceAdapter {
     config: InferenceConfig,
     addr: SocketAddr,
     slots: Semaphore,
+    /// The users whose server gets the requests.
+    #[cfg(target_os = "linux")]
+    server_uids: Vec<u32>,
 }
 
 /// One request.
@@ -64,6 +67,42 @@ impl std::fmt::Debug for Call<'_> {
 pub struct Completion {
     /// Bytes of generated text handed to the caller.
     pub output_bytes: u64,
+    /// Why the server stopped. The text is complete only with
+    /// [`Finish::Stop`].
+    pub finish: Finish,
+}
+
+/// Why a generation ended, as the server reports it (`finish_reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// The model ended its answer.
+    Stop,
+    /// The text is cut off at the token limit: `max_tokens` of the request,
+    /// [`InferenceConfig::max_tokens`] or the context of the model. It can be
+    /// empty if the model used up the limit for reasoning text.
+    Length,
+    /// The server gave another reason, for example a content filter, or none.
+    Other,
+}
+
+impl Finish {
+    /// `None` for an empty string, which some servers send in every event.
+    fn from_reason(reason: &str) -> Option<Self> {
+        match reason {
+            "" => None,
+            "stop" => Some(Self::Stop),
+            "length" => Some(Self::Length),
+            _ => Some(Self::Other),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Length => "length",
+            Self::Other => "other",
+        }
+    }
 }
 
 impl InferenceAdapter {
@@ -72,6 +111,11 @@ impl InferenceAdapter {
         let addr = config.validate()?;
         Ok(Self {
             slots: Semaphore::new(config.max_concurrent),
+            #[cfg(target_os = "linux")]
+            server_uids: [0, rustix::process::geteuid().as_raw()]
+                .into_iter()
+                .chain(config.server_uid)
+                .collect(),
             addr,
             config,
         })
@@ -108,11 +152,15 @@ impl InferenceAdapter {
         let mut record = CallRecord::new(&call);
         let result = self.run_admitted(call, &mut send, &mut record.output).await;
         record.outcome = match &result {
-            Ok(()) => "ok".to_owned(),
+            Ok(finish) => {
+                record.finish = Some(*finish);
+                "ok".to_owned()
+            }
             Err(e) => e.to_string(),
         };
-        result.map(|()| Completion {
+        result.map(|finish| Completion {
             output_bytes: record.output,
+            finish,
         })
     }
 
@@ -121,7 +169,7 @@ impl InferenceAdapter {
         call: Call<'_>,
         send: &mut F,
         output_bytes: &mut u64,
-    ) -> Result<(), InferenceError>
+    ) -> Result<Finish, InferenceError>
     where
         F: FnMut(Vec<u8>) -> Fut,
         Fut: Future<Output = Result<(), String>>,
@@ -153,7 +201,7 @@ impl InferenceAdapter {
         max_chunk: usize,
         send: &mut F,
         output_bytes: &mut u64,
-    ) -> Result<(), InferenceError>
+    ) -> Result<Finish, InferenceError>
     where
         F: FnMut(Vec<u8>) -> Fut,
         Fut: Future<Output = Result<(), String>>,
@@ -164,6 +212,8 @@ impl InferenceAdapter {
         let tcp = TcpStream::connect(self.addr)
             .await
             .map_err(|e| unavailable(&e))?;
+        #[cfg(target_os = "linux")]
+        self.check_owner(&tcp).await?;
         let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
             .max_buf_size(HTTP_BUFFER_BYTES)
             .handshake(TokioIo::new(tcp))
@@ -205,9 +255,14 @@ impl InferenceAdapter {
         let mut body = response.into_body();
         let mut sse = Sse::default();
         let mut left = self.config.max_response_bytes;
-        let mut finished = false;
+        let mut finish = None;
         while let Some(frame) = body.frame().await {
-            let frame = frame.map_err(|e| bad_response(format!("reading it failed: {e}")))?;
+            let frame = match frame {
+                Ok(frame) => frame,
+                // The text is complete, see below.
+                Err(_) if finish.is_some() => break,
+                Err(e) => return Err(bad_response(format!("reading it failed: {e}"))),
+            };
             let Ok(data) = frame.into_data() else {
                 continue; // trailers
             };
@@ -222,10 +277,10 @@ impl InferenceAdapter {
                 })?;
                 let Some(event) = event else { continue };
                 if event == b"[DONE]" {
-                    return Ok(());
+                    return Ok(finish.unwrap_or(Finish::Other));
                 }
-                let (text, last) = parse_event(&event)?;
-                finished |= last;
+                let (text, reason) = parse_event(&event)?;
+                finish = reason.or(finish);
                 for piece in pieces(&text, max_chunk) {
                     send(piece.to_vec())
                         .await
@@ -235,12 +290,22 @@ impl InferenceAdapter {
             }
         }
         // Some servers close the connection after the last token instead of
-        // sending `[DONE]`. Without either the text is cut off.
-        if finished {
-            Ok(())
-        } else {
-            Err(bad_response("it ended before the generation was complete"))
-        }
+        // sending `[DONE]`, some of them without ending a chunked body. Without
+        // `[DONE]` or a `finish_reason` the connection broke off.
+        finish.ok_or_else(|| bad_response("it ended before the generation was complete"))
+    }
+
+    /// Refuse a server that another user of this machine runs, before it gets
+    /// the prompt.
+    #[cfg(target_os = "linux")]
+    async fn check_owner(&self, tcp: &TcpStream) -> Result<(), InferenceError> {
+        let refused = |reason: String| InferenceError::UntrustedServer { reason };
+        let (server, allowed) = (self.addr, self.server_uids.clone());
+        let client = tcp.local_addr().map_err(|e| refused(e.to_string()))?;
+        tokio::task::spawn_blocking(move || crate::owner::check(server, client, &allowed))
+            .await
+            .map_err(|e| refused(e.to_string()))?
+            .map_err(refused)
     }
 }
 
@@ -250,8 +315,9 @@ fn bad_response(reason: impl Into<String>) -> InferenceError {
     }
 }
 
-/// The text of a chat completion event, and whether it ends the generation.
-fn parse_event(event: &[u8]) -> Result<(String, bool), InferenceError> {
+/// The text of a chat completion event, and why the generation ended if this
+/// event ends it.
+fn parse_event(event: &[u8]) -> Result<(String, Option<Finish>), InferenceError> {
     #[derive(Deserialize)]
     struct Event {
         /// Empty in the event that carries the token counts.
@@ -279,10 +345,11 @@ fn parse_event(event: &[u8]) -> Result<(String, bool), InferenceError> {
     }
     // The request asks for one choice.
     let Some(choice) = event.choices.into_iter().find(|c| c.index == 0) else {
-        return Ok((String::new(), false));
+        return Ok((String::new(), None));
     };
     let text = choice.delta.and_then(|d| d.content).unwrap_or_default();
-    Ok((text, choice.finish_reason.is_some()))
+    let finish = choice.finish_reason.as_deref();
+    Ok((text, finish.and_then(Finish::from_reason)))
 }
 
 /// Split `text` into pieces of at most `max` bytes, between characters unless
@@ -312,6 +379,8 @@ struct CallRecord {
     output: u64,
     started: Instant,
     outcome: String,
+    /// Set when the outcome is `ok`.
+    finish: Option<Finish>,
 }
 
 impl CallRecord {
@@ -322,6 +391,7 @@ impl CallRecord {
             output: 0,
             started: Instant::now(),
             outcome: "cancelled".to_owned(),
+            finish: None,
         }
     }
 }
@@ -335,6 +405,7 @@ impl Drop for CallRecord {
             output_bytes = self.output,
             elapsed_ms = self.started.elapsed().as_millis() as u64,
             outcome = %self.outcome,
+            finish = self.finish.map(Finish::as_str),
             "inference request ended"
         );
     }
@@ -362,23 +433,70 @@ mod tests {
     #[test]
     fn events_without_text_are_accepted() {
         for (event, expected) in [
-            (r#"{"choices":[{"delta":{"content":"x"}}]}"#, ("x", false)),
+            (r#"{"choices":[{"delta":{"content":"x"}}]}"#, ("x", None)),
             (
                 r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null},"finish_reason":null}]}"#,
-                ("", false),
+                ("", None),
+            ),
+            (
+                r#"{"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":""}]}"#,
+                ("x", None),
             ),
             (
                 r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
-                ("", true),
+                ("", Some(Finish::Stop)),
             ),
-            (r#"{"choices":[],"usage":{"total_tokens":3}}"#, ("", false)),
+            (
+                r#"{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}"#,
+                ("", Some(Finish::Length)),
+            ),
+            (
+                r#"{"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}"#,
+                ("", Some(Finish::Other)),
+            ),
+            (r#"{"choices":[],"usage":{"total_tokens":3}}"#, ("", None)),
             (
                 r#"{"choices":[{"index":1,"delta":{"content":"y"},"finish_reason":"stop"}]}"#,
-                ("", false),
+                ("", None),
             ),
         ] {
-            let (text, last) = parse_event(event.as_bytes()).unwrap();
-            assert_eq!((text.as_str(), last), expected, "{event}");
+            let (text, finish) = parse_event(event.as_bytes()).unwrap();
+            assert_eq!((text.as_str(), finish), expected, "{event}");
         }
+    }
+
+    /// The tests cannot start a server as another user, so this one changes
+    /// which users are accepted.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_server_of_another_user_does_not_get_the_request() {
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut adapter = InferenceAdapter::new(InferenceConfig {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            models: vec!["m".into()],
+            server_uid: Some(u32::MAX),
+            ..InferenceConfig::default()
+        })
+        .unwrap();
+        let own = rustix::process::geteuid().as_raw();
+        assert_eq!(adapter.server_uids, [0, own, u32::MAX]);
+        adapter.server_uids = vec![u32::MAX];
+        let call = Call {
+            model: "m",
+            input: br#"{"prompt":"hi"}"#,
+            max_chunk_bytes: 1024,
+            timeout: Duration::from_secs(30),
+        };
+        let err = adapter.run(call, |_| async { Ok(()) }).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("ENTANGLE-E0594") && err.to_string().contains("server_uid"),
+            "{err}"
+        );
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        // The adapter has closed the connection; an error is a reset.
+        let _ = tcp.read_to_end(&mut received).await;
+        assert!(received.is_empty(), "the server got {received:?}");
     }
 }

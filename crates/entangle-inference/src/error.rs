@@ -106,4 +106,12 @@ pub enum InferenceError {
         /// The reason the caller gave.
         reason: String,
     },
+    /// `ENTANGLE-E0594`: the server at the configured endpoint is run by
+    /// another user of this machine, or its user could not be determined. The
+    /// request was not sent.
+    #[error("ENTANGLE-E0594: the request was not sent to the local inference server: {reason}")]
+    UntrustedServer {
+        /// What is wrong with the server.
+        reason: String,
+    },
 }
