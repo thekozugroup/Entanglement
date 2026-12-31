@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use entangle_oci::{verify_archive_signature, verify_listing, ListingVerification, MirrorKeyring};
-use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_signing::{IdentityKeyPair, Keyring, RevocationSet};
 
 fn fixture(name: &str) -> PathBuf {
     let dir = concat!(
@@ -22,7 +22,7 @@ fn read(name: &str) -> Vec<u8> {
 #[test]
 fn older_archive_signature_and_listing_verify() {
     let publisher = IdentityKeyPair::from_seed(&[0x33; 32]);
-    let keyring = Keyring::load(&fixture("state/keyring.toml")).unwrap();
+    let keyring = Keyring::load(&fixture("state/keyring.toml"), &RevocationSet::new()).unwrap();
     let signature = read("package/archive.sig");
     let signed =
         verify_archive_signature(&read("package/artifact.bin"), &signature, &keyring).unwrap();

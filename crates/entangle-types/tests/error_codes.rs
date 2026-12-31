@@ -48,6 +48,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-agent-host/src/headers_helper.rs",
     // Keyring files (E0436–E0439).
     "../entangle-signing/src/keyring.rs",
+    // Revoked publisher keys (E0950-E0954, E0957).
+    "../entangle-signing/src/revocation.rs",
     // Files of a package directory (E0440, E0441).
     "../entangle-signing/src/package_io.rs",
     "../entangle-oci/src/error.rs",
@@ -65,6 +67,8 @@ const ERROR_SOURCES: &[&str] = &[
     "../entangle-bin/src/ownership.rs",
     // `entangle image` (E0560–E0572).
     "../entangle-cli/src/cmd/image/error.rs",
+    // `entangle trust` (E0955, E0956).
+    "../entangle-cli/src/cmd/trust.rs",
     "../entangle-inference/src/error.rs",
     // The local RPC client (E0603–E0609).
     "../entangle-rpc/src/errors.rs",

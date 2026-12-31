@@ -650,7 +650,7 @@ Entanglement commits to **chitchat layered on iroh-gossip** rather than plain SW
 
 - **Identity rotation:** `entangle identity rotate` mints a new keypair. The old identity emits a signed "successor" record gossiped via chitchat for 7 days. Peers automatically migrate trust if they previously trusted the old identity (this is opt-in per peer with a prompt; default opt-in).
 
-- **Key compromise:** `entangle trust revoke <ed25519:...>` adds the key to a local revocation set. Revocations are gossiped on the membership channel as signed messages with monotonic counters (preventing replay-revocation-spam). Receiving peers add the revocation to their local set. Critical: a compromised *publisher* key leaks into a kill-list within seconds across the connected mesh — closing. *Implementation note:* `entangle keyring remove <fingerprint>` on one node takes effect at the next plugin or metric load of a running daemon, which reads `keyring.toml` again each time; a damaged file refuses every load. There is no `entangle trust revoke` and no gossip yet: plugins that are already loaded keep running until they are unloaded, and the key has to be removed on each node.
+- **Key compromise:** `entangle trust revoke <ed25519:...>` adds the key to a local revocation set. Revocations are gossiped on the membership channel as signed messages with monotonic counters (preventing replay-revocation-spam). Receiving peers add the revocation to their local set. Critical: a compromised *publisher* key leaks into a kill-list within seconds across the connected mesh — closing. *Implementation note: nothing is gossiped. `entangle trust revoke` writes a record that the node signs into `~/.entangle/revoked-publishers.toml`; the key is refused on that node from then on, and a running daemon unloads its plugins at once and stops their calls after 10 s. Other nodes get the revocations as a file (`entangle trust export-revocations`, `import-revocations`): only records of trusted peers are accepted, and the operator of each node confirms them. The counter orders the records of an issuer and decides nothing; a replayed record is recognised by its digest, also after it was lifted. `entangle keyring remove` only forgets a key. See `docs/operations.md` §13.*
 
 ### 6.6 Capability tokens: biscuit-auth
 
@@ -1878,14 +1878,14 @@ LOC count of first-party crates is half the story. The actual security-review su
 | 2 | Supply-chain: trusted publisher signs malicious update | User-controlled trust roots; minor-version pinning by default; `entangle audit` diff; key revocation gossip (§6.5) |
 | 3 | Capability handle leakage between plugins | WIT resource handles per-instance; broker logs every handoff |
 | 4 | Confused deputy: tier-3 plugin coerces tier-5 plugin | Capabilities gate calls; biscuit attenuation across boundaries |
-| 5 | Mesh impersonation / Sybil | Ed25519 NodeIds; explicit pairing TOFU; revocation gossip |
+| 5 | Mesh impersonation / Sybil | Ed25519 NodeIds; explicit pairing TOFU; revocation gossip. *Implementation note: no gossip; each node revokes a peer for itself with `entangle mesh revoke`.* |
 | 6 | DoS via runaway plugin | Wasmtime fuel + memory caps; cgroup limits on subprocess; broker rate-limits powerbox |
 | 7 | Eavesdropping on mesh traffic | Iroh QUIC TLS 1.3 with NodeId-pinned certs; tailscale-mode uses WireGuard (Tailscale's transport) plus Entanglement's own biscuit-authenticated session |
 | 8 | Replay of capability tokens | Biscuit nonce + 60s expiry; receivers track recent nonces. *Implementation note (deviation): the receiver checks a token only once its whole frame has arrived, so a frame of N received bytes earns ⌊N / 256 KiB⌋ s (at most 600 s) of late-arrival grace past the 60 s expiry, and its nonce is tracked for that extended window; presenters attenuate per send attempt, after connecting.* |
 | 9 | Powerbox prompt fatigue | Required rationale; plain-English authority; narrow defaults |
 | 10 | Tier-5 agent escapes via Node.js exploit | Pinned Node, OS sandbox, MCP gateway interposition; documented residual risk |
 | 11 | **Byzantine worker poisons compute results**  | §7.5 replication + quorum + reputation; trust for connectivity ≠ trust for correctness |
-| 12 | **Publisher key compromise**  | Signed revocation gossip on membership channel; monotonic counters; `entangle trust revoke` |
+| 12 | **Publisher key compromise**  | Signed revocation gossip on membership channel; monotonic counters; `entangle trust revoke`. *Implementation note: signed records, passed on as a file and confirmed by the operator of each node; no gossip (§6.5).* |
 | 13 | **Cross-plugin side channels via shared CPU/blob cache**  | Per-plugin fuel budgets; per-plugin blob cache namespaces; opt-in cache flushing on capability drop |
 | 14 | **Registry compromise (OCI host)**  | Trust roots are publisher keys, not registries; tarball path (§3.6) bypasses registry entirely; `entangle audit` diffs versions before install |
 | 15 | **Compromise-recovery UX**  | Backup/restore (§9.6); identity rotation (§6.5); per-user keyring rotation procedure documented |

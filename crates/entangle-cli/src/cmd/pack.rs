@@ -37,7 +37,6 @@ use std::str::FromStr as _;
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use entangle_oci::{pack_dir, read_pack, unpack, write_pack, PACK_EXTENSION};
-use entangle_signing::Keyring;
 use entangle_types::plugin_id::PluginId;
 use sha2::Digest as _;
 
@@ -197,7 +196,7 @@ pub async fn run(args: PackArgs) -> Result<()> {
         );
     }
     let keyring_path = args.keyring.clone().unwrap_or_else(config::keyring_path);
-    let keyring = Keyring::load(&keyring_path)
+    let keyring = config::load_keyring(&keyring_path)
         .with_context(|| format!("loading {}", keyring_path.display()))?;
 
     let mut archives = Vec::with_capacity(args.packages.len());

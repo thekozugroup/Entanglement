@@ -489,8 +489,8 @@ pub fn run_verify(opts: VerifyOptions) -> Result<()> {
         println!("[entangle] cosign signature accepted");
     }
     let kr_path = opts.keyring.clone().unwrap_or_else(config::keyring_path);
-    let keyring = entangle_signing::Keyring::load(&kr_path)
-        .with_context(|| format!("loading {}", kr_path.display()))?;
+    let keyring =
+        config::load_keyring(&kr_path).with_context(|| format!("loading {}", kr_path.display()))?;
     if !opts.rebuild {
         let verified = entangle_oci::verify_files(package.files, &keyring)
             .map_err(|e| anyhow::anyhow!("FAIL: {e}"))?;

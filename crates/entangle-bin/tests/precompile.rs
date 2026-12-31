@@ -7,7 +7,11 @@ use entangle_bin::state::DaemonState;
 use entangle_peers::PeerStore;
 use entangle_runtime::{AotCacheConfig, Kernel, KernelConfig};
 use entangle_scheduler::{Dispatcher, WorkerPool};
-use entangle_signing::{sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE;
+use entangle_signing::{
+    sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, RevocationError, RevocationSet,
+    TrustEntry,
+};
 use entangle_types::peer_id::PeerId;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,14 +99,19 @@ impl Home {
                 }),
                 ..KernelConfig::default()
             },
-            Keyring::load(&self.path("keyring.toml")).unwrap(),
+            Keyring::load(&self.path("keyring.toml"), &RevocationSet::new()).unwrap(),
         )
         .unwrap();
         Arc::new(kernel)
     }
 
     fn precompiler_for(&self, kernel: Arc<Kernel>) -> Precompiler {
-        Precompiler::new(kernel, self.path("plugins"), self.path("keyring.toml"))
+        Precompiler::new(
+            kernel,
+            self.path("plugins"),
+            self.path("keyring.toml"),
+            self.path(PUBLISHER_REVOCATIONS_FILE),
+        )
     }
 
     fn precompiler(&self) -> Precompiler {
@@ -231,7 +240,7 @@ async fn a_keyring_replaced_during_a_step_makes_every_package_worth_another_look
             }),
             ..KernelConfig::default()
         },
-        Keyring::load(&keyring).unwrap(),
+        Keyring::load(&keyring, &RevocationSet::new()).unwrap(),
     )
     .unwrap();
     std::thread::sleep(Duration::from_millis(150));
@@ -241,6 +250,34 @@ async fn a_keyring_replaced_during_a_step_makes_every_package_worth_another_look
     assert!(!both.exists(), "the keyring was replaced during the step");
     assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
     assert_eq!(precompiler.step().await, Some(home.path("plugins/beta")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_compiled_for_a_revoked_publisher() {
+    let home = Home::new();
+    home.install("alpha");
+    let set = home.path(PUBLISHER_REVOCATIONS_FILE);
+    let key = home.kp.fingerprint();
+    RevocationSet::edit(&set, |s| {
+        s.revoke(key, "", 0, &IdentityKeyPair::generate()).map(drop)
+    })
+    .unwrap();
+    let mut precompiler = home.precompiler();
+    assert_eq!(precompiler.step().await, None);
+    std::fs::write(&set, "").unwrap();
+    assert_eq!(precompiler.step().await, None);
+    assert_eq!(home.compiled_entries(), 0);
+
+    // Lifted: the changed set makes the package worth another look.
+    std::fs::remove_file(&set).unwrap();
+    RevocationSet::edit(&set, |s| {
+        s.revoke(key, "", 0, &IdentityKeyPair::generate())?;
+        s.lift(&key, 1);
+        Ok::<_, RevocationError>(())
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(precompiler.step().await, Some(home.path("plugins/alpha")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -406,6 +443,7 @@ async fn a_plugin_disabled_in_the_config_file_is_not_compiled_by_the_daemon() {
         Arc::new(state),
         home.path("plugins"),
         home.path("keyring.toml"),
+        home.path(PUBLISHER_REVOCATIONS_FILE),
     );
 
     let disabled = format!("[plugins]\ndisabled = [\"{}\"]\n", home.id("alpha"));

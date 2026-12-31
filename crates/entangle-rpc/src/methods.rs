@@ -553,6 +553,19 @@ pub struct PermsRevokeResult {
     pub plugin_id: Option<String>,
 }
 
+/// Result of the `trust/apply-revocations` RPC method, which has no
+/// parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustApplyRevocationsResult {
+    /// Fingerprints (hex) of every publisher key revoked now, sorted.
+    pub revoked: Vec<String>,
+    /// Ids of the plugins this call unloaded.
+    pub unloaded: Vec<String>,
+    /// How long calls still running on them may go on before they are
+    /// stopped.
+    pub grace_ms: u64,
+}
+
 /// Method name constants — kept in sync between client and server.
 pub mod method {
     /// `version` — return daemon / runtime / types version strings.
@@ -590,6 +603,9 @@ pub mod method {
     pub const PERMS_LIST: &str = "perms/list";
     /// `perms/revoke` — revoke a loaded plugin's capability (spec §4.6).
     pub const PERMS_REVOKE: &str = "perms/revoke";
+    /// `trust/apply-revocations` — read the set of revoked publisher keys
+    /// again and unload their plugins.
+    pub const TRUST_APPLY_REVOCATIONS: &str = "trust/apply-revocations";
     /// `logs/read` — read (and, with `wait_ms`, long-poll) a plugin's or
     /// subsystem's in-memory log buffer (spec §9.6).
     pub const LOGS_READ: &str = "logs/read";
@@ -616,6 +632,7 @@ pub mod method {
         DIAG_MESH,
         PERMS_LIST,
         PERMS_REVOKE,
+        TRUST_APPLY_REVOCATIONS,
         LOGS_READ,
         TRACE_GET,
     ];

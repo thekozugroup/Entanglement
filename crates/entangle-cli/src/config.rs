@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use entangle_signing::{Keyring, KeyringError, RevocationError, RevocationSet};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -208,9 +209,28 @@ pub fn release_keyring_path() -> PathBuf {
     entangle_dir().join("release-keyring.toml")
 }
 
+/// The set of revoked publisher keys. It applies to every key this CLI
+/// trusts: publishers, release keys and mirror keys, from whatever file or
+/// argument they come.
+pub fn publisher_revocations_path() -> PathBuf {
+    entangle_dir().join(entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE)
+}
+
 // ---------------------------------------------------------------------------
 // I/O
 // ---------------------------------------------------------------------------
+
+/// The revoked publisher keys of this node (`ENTANGLE-E0950` if the file
+/// exists and cannot be used).
+pub fn load_revocations() -> Result<RevocationSet, RevocationError> {
+    RevocationSet::load(&publisher_revocations_path())
+}
+
+/// Load the keyring at `path`, without the keys that are revoked on this node.
+/// Every command that checks a signature gets its keys here.
+pub fn load_keyring(path: &Path) -> Result<Keyring, KeyringError> {
+    Keyring::load(path, &load_revocations()?)
+}
 
 /// Load config from `path`. Returns `Ok(Default::default())` if file is absent.
 pub fn load(path: &Path) -> anyhow::Result<Config> {

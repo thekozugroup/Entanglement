@@ -214,7 +214,13 @@ async fn a_slow_cosign_holds_up_neither_the_ceiling_nor_an_unload() {
     };
     let trusted = own.path().join("keyring.toml");
     keyring(&kp).save(&trusted).unwrap();
-    let k = Arc::new(Kernel::new(config, KeyringSource::file(&trusted)).unwrap());
+    let k = Arc::new(
+        Kernel::new(
+            config,
+            KeyringSource::file(&trusted, own.path().join("revoked-publishers.toml")),
+        )
+        .unwrap(),
+    );
     let old = k.load_plugin_from_dir(v1.path()).await.unwrap();
 
     let hang = own.path().join("cosign.hang");

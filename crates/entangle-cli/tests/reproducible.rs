@@ -665,6 +665,19 @@ fn rebuild_verify_requires_a_valid_publisher_signature() {
     verify_rebuild(home.path(), &archive, &project)
         .success()
         .stdout(predicate::str::contains("publisher signature verified"));
+
+    // Revoked, it does not, and nothing advises to trust the key again.
+    let key = entangle_signing::IdentityKeyPair::from_pem(&std::fs::read_to_string(key()).unwrap())
+        .unwrap();
+    entangle_signing::RevocationSet::edit(
+        &home.path().join(".entangle/revoked-publishers.toml"),
+        |set| set.revoke(key.fingerprint(), "", 0, &key),
+    )
+    .unwrap();
+    verify_rebuild(home.path(), &archive, &project)
+        .failure()
+        .stdout(predicate::str::contains("FAIL: ENTANGLE-E0951"))
+        .stdout(predicate::str::contains("keyring add").not());
 }
 
 // ---------------------------------------------------------------------------

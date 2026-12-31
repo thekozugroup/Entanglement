@@ -179,7 +179,8 @@ impl MetricRegistry {
     /// ([`MetricRegistry::with_disabled_plugins`]); the plugin is `runtime = "wasm"`, declares at most
     /// tier 2 and no capabilities (a metric gets none); the signature verifies
     /// against this node's keyring (an unknown signer is
-    /// [`IntegrityError::MetricNotInKeyring`]); the signer is the publisher the
+    /// [`IntegrityError::MetricNotInKeyring`], a revoked one
+    /// [`IntegrityError::MetricPublisherRevoked`]); the signer is the publisher the
     /// manifest names, also in its optional `[signature]` section; the bytes
     /// compile as an `entangle:integrity/metric` component.
     ///
@@ -242,6 +243,7 @@ impl MetricRegistry {
             let kr = self.trusted_keys()?;
             match verify_artifact(wasm, manifest, bundle, &kr) {
                 Ok(entry) => entry.clone(),
+                Err(VerificationError::Revoked(key)) => return Err(key.into()),
                 Err(VerificationError::UnknownPublisher) => {
                     return Err(IntegrityError::MetricNotInKeyring {
                         metric: plugin_id.to_string(),
@@ -307,7 +309,11 @@ impl MetricRegistry {
             });
         }
         let fp = metric.publisher_fingerprint();
-        match self.trusted_keys()?.lookup(&fp) {
+        let keyring = self.trusted_keys()?;
+        if keyring.is_revoked(&fp) {
+            return Err(entangle_signing::RevokedKey::new(&fp).into());
+        }
+        match keyring.lookup(&fp) {
             Some(entry) if entry.public_key == metric.publisher_key => Ok(()),
             _ => Err(IntegrityError::MetricNotInKeyring {
                 metric: metric.plugin.to_string(),
@@ -353,8 +359,8 @@ impl MetricRegistry {
 
     /// Run `metric.compare(a, b)` once — one component instantiation.
     ///
-    /// Re-checks keyring trust first, so a publisher key removed after the
-    /// metric was loaded stops the metric from being used. A result that is
+    /// Re-checks keyring trust first, so a publisher key removed or revoked
+    /// after the metric was loaded stops the metric from being used. A result that is
     /// `NaN` or negative is [`IntegrityError::MetricContractViolation`];
     /// `+inf` is a valid "incomparable".
     pub async fn compare(

@@ -69,7 +69,11 @@ fn trust(home: &TempDir, keys: &[&IdentityKeyPair]) {
 }
 
 fn keyring_of(home: &TempDir) -> Keyring {
-    Keyring::load(&home.path().join(".entangle/keyring.toml")).unwrap()
+    Keyring::load(
+        &home.path().join(".entangle/keyring.toml"),
+        &entangle_signing::RevocationSet::new(),
+    )
+    .unwrap()
 }
 
 fn files(k: &IdentityKeyPair, name: &str, tier: u8, version: &str) -> PackageFiles {

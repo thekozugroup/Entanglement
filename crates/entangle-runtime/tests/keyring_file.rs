@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use entangle_runtime::{
     IntegrityError, Kernel, KernelConfig, KeyringSource, MetricRegistry, RuntimeError,
 };
+use entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE;
 use entangle_signing::{
     package_io, sign_artifact, IdentityKeyPair, Keyring, KeyringError, PackageFileError,
-    TrustEntry, VerificationError,
+    RevocationSet, TrustEntry, VerificationError,
 };
 use entangle_types::task::MetricRef;
 
@@ -36,7 +37,10 @@ struct Node {
 impl Node {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let source = KeyringSource::file(tmp.path().join("keyring.toml"));
+        let source = KeyringSource::file(
+            tmp.path().join("keyring.toml"),
+            tmp.path().join(PUBLISHER_REVOCATIONS_FILE),
+        );
         Self {
             kernel: Kernel::new(KernelConfig::default(), source).unwrap(),
             kp: IdentityKeyPair::generate(),
@@ -59,6 +63,18 @@ impl Node {
             Ok::<_, KeyringError>(())
         })
         .unwrap();
+    }
+
+    /// What `entangle trust revoke` does to the file.
+    fn revoke(&self) {
+        RevocationSet::edit(&self.revocations(), |set| {
+            set.revoke(self.kp.fingerprint(), "", 0, &IdentityKeyPair::generate())
+        })
+        .unwrap();
+    }
+
+    fn revocations(&self) -> PathBuf {
+        self.tmp.path().join(PUBLISHER_REVOCATIONS_FILE)
     }
 
     /// A signed package `<name>@0.1.0` holding `wasm`.
@@ -187,6 +203,43 @@ async fn a_metric_publisher_is_checked_against_the_current_file() {
         assert!(matches!(err, IntegrityError::KeyringUnusable(_)), "{err}");
         assert!(err.to_string().starts_with("ENTANGLE-E0437"), "{err}");
     }
+}
+
+/// A revocation wins over the keyring entry from the next load and the next
+/// comparison on, and a set that cannot be used trusts nobody.
+#[tokio::test]
+async fn a_revoked_publisher_loads_nothing() {
+    let node = Node::new();
+    node.trust(true);
+    let dir = node.package("one", HELLO, "");
+    let registry = MetricRegistry::new(node.kernel.keyring(), "submitter");
+    let reference = MetricRef {
+        plugin: format!("{}/one@0.1.0", node.kp.fingerprint_hex())
+            .parse()
+            .unwrap(),
+        publisher_key: *node.kp.public().as_bytes(),
+        artifact_blake3: *blake3::hash(HELLO).as_bytes(),
+    };
+    registry.check_trusted(&reference).unwrap();
+
+    node.revoke();
+    let err = node.kernel.load_plugin_from_dir(&dir).await.unwrap_err();
+    assert!(
+        matches!(err, RuntimeError::Signing(VerificationError::Revoked(_))),
+        "{err}"
+    );
+    for err in [
+        registry.load_from_dir(&dir).unwrap_err(),
+        registry.compare(&reference, b"a", b"b").await.unwrap_err(),
+    ] {
+        assert!(err.to_string().starts_with("ENTANGLE-E0951"), "{err}");
+    }
+
+    std::fs::write(node.revocations(), "").unwrap();
+    let err = node.kernel.load_plugin_from_dir(&dir).await.unwrap_err();
+    assert!(err.to_string().starts_with("ENTANGLE-E0950"), "{err}");
+    let err = registry.compare(&reference, b"a", b"b").await.unwrap_err();
+    assert!(err.to_string().starts_with("ENTANGLE-E0950"), "{err}");
 }
 
 /// The optional `[signature]` section must agree with the signer, for a metric

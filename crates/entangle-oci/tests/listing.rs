@@ -690,11 +690,14 @@ fn mirror_keyring_round_trips_through_its_own_file() {
     let mirror = keypair(50);
     let k = mirror_keys(&mirror);
     k.save(&p).unwrap();
-    let back = MirrorKeyring::load(&p).unwrap();
+    let back = MirrorKeyring::load(&p, &entangle_signing::RevocationSet::new()).unwrap();
     assert!(back.lookup(&mirror.fingerprint()).is_some());
-    assert!(MirrorKeyring::load(&dir.path().join("absent.toml"))
-        .unwrap()
-        .entries()
-        .next()
-        .is_none());
+    assert!(MirrorKeyring::load(
+        &dir.path().join("absent.toml"),
+        &entangle_signing::RevocationSet::new()
+    )
+    .unwrap()
+    .entries()
+    .next()
+    .is_none());
 }

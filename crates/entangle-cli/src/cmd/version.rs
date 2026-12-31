@@ -107,9 +107,10 @@ fn load_fingerprint(id_path: &std::path::Path) -> String {
 }
 
 fn load_keyring_count() -> String {
-    use entangle_signing::Keyring;
+    use entangle_signing::{Keyring, RevocationSet};
     let kr_path = config::keyring_path();
-    match Keyring::load(&kr_path) {
+    // Counts entries, revoked ones included, and trusts none of them.
+    match Keyring::load(&kr_path, &RevocationSet::new()) {
         Ok(kr) => kr.entries().count().to_string(),
         Err(_) => "(not configured)".to_string(),
     }

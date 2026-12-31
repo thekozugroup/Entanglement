@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use entangle_broker::{AuditKind, PolicyError};
 use entangle_host::{ArtifactKind, DeclaredRuntime, HostError};
 use entangle_runtime::{Kernel, KernelConfig, NativeConfig, RuntimeError};
-use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, RevocationSet, TrustEntry};
 use entangle_types::capability::{CapabilityKind, StorageMode, StorageScope};
 use entangle_types::tier::Tier;
 
@@ -105,20 +105,20 @@ fn env() -> Env {
     }
 }
 
-fn kernel(e: &Env, kp: &IdentityKeyPair, max_tier: Tier) -> Kernel {
-    Kernel::new(
-        KernelConfig {
-            max_tier_allowed: max_tier,
-            native: NativeConfig {
-                data_dir: Some(e.data.clone()),
-                staging_dir: Some(e.staging.clone()),
-                ..NativeConfig::default()
-            },
-            ..KernelConfig::default()
+fn config(e: &Env, max_tier: Tier) -> KernelConfig {
+    KernelConfig {
+        max_tier_allowed: max_tier,
+        native: NativeConfig {
+            data_dir: Some(e.data.clone()),
+            staging_dir: Some(e.staging.clone()),
+            ..NativeConfig::default()
         },
-        keyring_for(kp),
-    )
-    .unwrap()
+        ..KernelConfig::default()
+    }
+}
+
+fn kernel(e: &Env, kp: &IdentityKeyPair, max_tier: Tier) -> Kernel {
+    Kernel::new(config(e, max_tier), keyring_for(kp)).unwrap()
 }
 
 fn entries(dir: &Path) -> usize {
@@ -649,45 +649,89 @@ async fn a_native_plugin_reaches_only_the_hosts_it_was_granted() {
     assert!(answer.starts_with("error: "), "{answer}");
 }
 
+/// A call on a plugin that never answers, and the file its process writes to.
+struct Hanging {
+    id: entangle_types::plugin_id::PluginId,
+    call: tokio::task::JoinHandle<Result<Vec<u8>, RuntimeError>>,
+    beat: PathBuf,
+}
+
+impl Hanging {
+    /// Load the plugin and wait until its process runs.
+    async fn start(e: &Env, k: &std::sync::Arc<Kernel>, kp: &IdentityKeyPair) -> Self {
+        let bin = hanging_plugin(e._tmp.path());
+        write_package(&e.pkg, kp, &bin, "plugin.bin", 5, "native", STORAGE);
+        let id = k.load_plugin_from_dir(&e.pkg).await.expect("native load");
+        let (kk, pid) = (k.clone(), id.clone());
+        let call = tokio::spawn(async move { kk.invoke(&pid, b"x", 300_000).await });
+        let plugins = e.data.join("plugins");
+        let beat = plugins.join(&id.publisher).join(&id.name).join("beat");
+        let hanging = Self { id, call, beat };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while hanging.written() == 0 {
+            assert!(std::time::Instant::now() < deadline, "never started");
+            assert!(!hanging.call.is_finished(), "{:?}", hanging.call.await);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        hanging
+    }
+
+    fn written(&self) -> u64 {
+        std::fs::metadata(&self.beat).map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// The call's error, once its process is seen to be gone.
+    async fn killed(mut self) -> RuntimeError {
+        let limit = std::time::Duration::from_secs(60);
+        let result = tokio::time::timeout(limit, &mut self.call).await;
+        let err = result.expect("the call ends").unwrap().unwrap_err();
+        // SIGKILL was sent before the call ended; let it arrive.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let after = self.written();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(self.written(), after, "the process is still writing");
+        err
+    }
+}
+
 /// Unloading a native plugin whose process does not answer kills the process
 /// once the drain time is over; it does not wait for the call's own timeout.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unload_kills_a_native_plugin_that_does_not_finish() {
     let kp = IdentityKeyPair::generate();
     let e = env();
-    let bin = hanging_plugin(e._tmp.path());
-    write_package(&e.pkg, &kp, &bin, "plugin.bin", 5, "native", STORAGE);
     let k = std::sync::Arc::new(kernel(&e, &kp, Tier::Native));
-    let id = k.load_plugin_from_dir(&e.pkg).await.expect("native load");
-
-    let (kk, pid) = (k.clone(), id.clone());
-    let call = tokio::spawn(async move { kk.invoke(&pid, b"x", 300_000).await });
-    let beat = e
-        .data
-        .join("plugins")
-        .join(&id.publisher)
-        .join(&id.name)
-        .join("beat");
-    let size = || std::fs::metadata(&beat).map(|m| m.len()).unwrap_or(0);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while size() == 0 {
-        assert!(std::time::Instant::now() < deadline, "never started");
-        assert!(!call.is_finished(), "{:?}", call.await);
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    let hanging = Hanging::start(&e, &k, &kp).await;
 
     let started = std::time::Instant::now();
     let report = k
-        .unload_within(&id, std::time::Duration::from_millis(100))
+        .unload_within(&hanging.id, std::time::Duration::from_millis(100))
         .await
         .unwrap();
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
     assert_eq!((report.finished, report.cancelled), (0, 1), "{report:?}");
-    let err = call.await.unwrap().unwrap_err();
+    let err = hanging.killed().await;
     assert!(matches!(err, RuntimeError::Stopped(_)), "{err}");
-    // SIGKILL was sent before the call ended; let it arrive.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let after = size();
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(size(), after, "the process is still writing");
+}
+
+/// A revoked publisher's native process is killed when the grace time is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_kills_a_native_plugin_that_does_not_finish() {
+    let kp = IdentityKeyPair::generate();
+    let e = env();
+    let keyring = std::sync::Arc::new(parking_lot::RwLock::new(keyring_for(&kp)));
+    let config = KernelConfig {
+        revocation_grace: std::time::Duration::from_millis(200),
+        ..config(&e, Tier::Native)
+    };
+    let k = std::sync::Arc::new(Kernel::new(config, keyring.clone()).unwrap());
+    let hanging = Hanging::start(&e, &k, &kp).await;
+
+    let mut set = RevocationSet::new();
+    set.revoke(kp.fingerprint(), "", 0, &kp).unwrap();
+    keyring.write().apply_revocations(&set);
+    let applied = k.apply_revocations().await.unwrap();
+    assert_eq!(applied.unloaded, vec![hanging.id.clone()]);
+    let err = hanging.killed().await;
+    assert!(matches!(err, RuntimeError::PublisherRevoked(_)), "{err}");
 }

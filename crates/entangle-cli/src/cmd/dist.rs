@@ -29,7 +29,7 @@ use entangle_oci::{
     verify_archive_signature, verify_package, FetchOptions, OciError, VerifiedPackage,
     MAX_ARCHIVE_SIGNATURE_BYTES, MAX_PACK_BYTES,
 };
-use entangle_signing::{CosignPolicy, Keyring, TrustEntry, VerificationError};
+use entangle_signing::{CosignPolicy, Keyring, RevokedKey, TrustEntry, VerificationError};
 use entangle_types::plugin_id::PluginId;
 
 use crate::cmd::plugins::Session;
@@ -42,6 +42,17 @@ pub const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const TRUST_HINT: &str = "Only plugins signed by a publisher in your keyring are accepted, \
      wherever the bytes came from; trust a publisher with \
      `entangle keyring add <PUBLIC_KEY_HEX> --name <NAME>`";
+
+/// `what`, with [`TRUST_HINT`] unless the publisher is revoked: adding a
+/// revoked key to the keyring is refused, so that advice would be wrong.
+pub(crate) fn not_installed(e: OciError, what: String) -> anyhow::Error {
+    let revoked = matches!(&e, OciError::Verification(VerificationError::Revoked(_)));
+    anyhow::Error::from(e).context(if revoked {
+        what
+    } else {
+        format!("{what}. {TRUST_HINT}")
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Shared steps
@@ -549,16 +560,13 @@ pub async fn install_url(opts: UrlInstallOptions) -> Result<()> {
         .transpose()?;
 
     println!("[2/5] checking the detached signature against your keyring (the archive is not opened yet)");
-    let keyring = Keyring::load(&config::keyring_path())?;
-    let detached = verify_archive_signature(&archive, &sig, &keyring)
-        .map_err(anyhow::Error::from)
-        .with_context(|| match archive_signature_signer(&sig) {
-            Some(fp) => format!(
-                "{url} was NOT installed (its detached signature names publisher key {fp}). \
-                 {TRUST_HINT}"
-            ),
-            None => format!("{url} was NOT installed. {TRUST_HINT}"),
-        })?;
+    let keyring = config::load_keyring(&config::keyring_path())?;
+    let detached = verify_archive_signature(&archive, &sig, &keyring).map_err(|e| {
+        let signer = archive_signature_signer(&sig).map_or(String::new(), |fp| {
+            format!(" (its detached signature names publisher key {fp})")
+        });
+        not_installed(e, format!("{url} was NOT installed{signer}"))
+    })?;
     let detached_signer = detached.signer.clone();
     let signed_id = PluginId::from_str(&detached.plugin_id).map_err(|e| {
         OciError::DetachedSignature(format!(
@@ -578,7 +586,7 @@ pub async fn install_url(opts: UrlInstallOptions) -> Result<()> {
 
     println!("[3/5] verifying the package (publisher signature over artifact and manifest)");
     let verified = verify_package(&archive, &keyring)
-        .with_context(|| format!("{url} was NOT installed. {TRUST_HINT}"))?;
+        .map_err(|e| not_installed(e, format!("{url} was NOT installed")))?;
     if verified.signer_fingerprint != detached_signer {
         return Err(OciError::DetachedSignature(format!(
             "the detached signature is by {detached_signer}, but the package inside is {} \
@@ -621,9 +629,9 @@ pub async fn install_archive_file(
     println!("[1/4] reading {}", path.display());
     let archive = read_capped(path, MAX_ARCHIVE_BYTES, "package archive")?;
     println!("[2/4] verifying the publisher signature against your keyring");
-    let keyring = Keyring::load(&config::keyring_path())?;
+    let keyring = config::load_keyring(&config::keyring_path())?;
     let verified = verify_package(&archive, &keyring)
-        .with_context(|| format!("{} was NOT installed. {TRUST_HINT}", path.display()))?;
+        .map_err(|e| not_installed(e, format!("{} was NOT installed", path.display())))?;
     let cleared = check_policy(verified)?;
     println!(
         "      {} signed by trusted key {} (effective tier {})",
@@ -687,7 +695,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
 
     println!("[2/4] verifying every package against your keyring (offline)");
     let keyring_path = config::keyring_path();
-    let mut keyring = Keyring::load(&keyring_path)?;
+    let mut keyring = config::load_keyring(&keyring_path)?;
 
     // Publisher keys the pack needs that the user has not trusted.
     let mut unknown: Vec<(&entangle_oci::PackKey, Vec<&str>)> = Vec::new();
@@ -696,6 +704,14 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
             .ok()
             .and_then(|b| <[u8; 16]>::try_from(b).ok())
             .with_context(|| format!("malformed key fingerprint {:?}", key.fingerprint))?;
+        // Before the list of unknown keys, which advises to add them.
+        if keyring.is_revoked(&fp) {
+            return Err(anyhow::Error::from(RevokedKey::new(&fp)).context(format!(
+                "{} was NOT installed: it holds a package of a revoked publisher. Nothing was \
+                 installed and the keyring is unchanged",
+                path.display()
+            )));
+        }
         if keyring.lookup(&fp).is_some() {
             continue;
         }
@@ -921,7 +937,7 @@ pub async fn install_pack(opts: PackInstallOptions) -> Result<()> {
 mod tests {
     use super::*;
     use entangle_oci::{pack, PackageFiles};
-    use entangle_signing::{sign_artifact, IdentityKeyPair};
+    use entangle_signing::{sign_artifact, IdentityKeyPair, RevocationSet};
 
     /// A pack install adds its keys to what is in the file at that moment.
     #[test]
@@ -946,7 +962,7 @@ mod tests {
         now.save(&path).unwrap();
 
         add_missing_keys(&path, &[entry(2, "pack-2"), entry(3, "pack-3")]).unwrap();
-        let saved = Keyring::load(&path).unwrap();
+        let saved = Keyring::load(&path, &RevocationSet::new()).unwrap();
         for (seed, name) in [(1, "other"), (2, "chosen by the user"), (3, "pack-3")] {
             assert_eq!(
                 saved.lookup(&entry(seed, "").fingerprint),

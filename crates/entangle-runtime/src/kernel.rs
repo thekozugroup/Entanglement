@@ -34,7 +34,11 @@ use std::time::Instant;
 use tracing::Instrument as _;
 
 mod precompile;
+mod revocation;
 pub use precompile::{PrecompileJob, PrecompilePlan, Precompiled};
+pub use revocation::{AppliedRevocations, DEFAULT_REVOCATION_GRACE};
+
+use revocation::RevocationState;
 
 /// The topic every [`LifecycleEvent`] is published on.
 const LIFECYCLE_TOPIC: &str = "runtime.plugin.lifecycle";
@@ -74,6 +78,9 @@ pub struct KernelConfig {
     /// every plugin needs. `None` (the default): cosign bundles are not
     /// looked at.
     pub cosign: Option<entangle_signing::CosignPolicy>,
+    /// How long calls still running on a plugin of a revoked publisher may go
+    /// on before they are stopped ([`Kernel::apply_revocations`]).
+    pub revocation_grace: std::time::Duration,
 }
 
 impl Default for KernelConfig {
@@ -87,6 +94,7 @@ impl Default for KernelConfig {
             disabled_plugins: Vec::new(),
             cosign: None,
             aot_cache: None,
+            revocation_grace: DEFAULT_REVOCATION_GRACE,
         }
     }
 }
@@ -425,6 +433,9 @@ pub struct Kernel {
     /// irreversibly) and its swap, and no plugin is added between the moment
     /// the affected plugins are computed and the moment they are removed.
     reload_gate: tokio::sync::RwLock<()>,
+    /// The revoked publisher keys in force. Shared with the tasks that end a
+    /// grace time.
+    revocation: Arc<RevocationState>,
 }
 
 /// The per-plugin locks of [`Kernel`] (its `reload_locks` field), by
@@ -611,6 +622,7 @@ impl Kernel {
             draining: Arc::default(),
             reload_locks: Arc::default(),
             reload_gate: tokio::sync::RwLock::new(()),
+            revocation: RevocationState::new(),
         })
     }
 
@@ -1109,6 +1121,13 @@ impl Kernel {
         };
         let replaced_record = {
             let mut plugins = self.plugins.write();
+            // As for the ceiling: `apply_revocations` puts its set in force
+            // under this lock, and the signature was checked before.
+            if let Err(revoked) = self.revocation.check(&plugin_id) {
+                drop(plugins);
+                let _ = self.broker.unregister_plugin(&plugin_id);
+                return Err(revoked.into());
+            }
             if let Err(e) = self.broker.policy().check_plugin_load(effective_tier) {
                 drop(plugins);
                 let _ = self.broker.unregister_plugin(&plugin_id);
@@ -1403,7 +1422,7 @@ impl Kernel {
         }
         // The instance (created now for a lazy or idled-out plugin, which
         // publishes `Instantiated`), held active until the call ends.
-        let stopped = || RuntimeError::Stopped(plugin_id.clone());
+        let stopped = || self.stopped(plugin_id);
         let instance = inflight
             .run(self.instance(&plugin))
             .await
@@ -1436,9 +1455,11 @@ impl Kernel {
                 (PluginImpl::Wasm(_), None) => unreachable!("a wasm plugin has an instance"),
             }
         };
-        match inflight.run(entangle_core::fault::contain(call)).await {
-            None => Err(stopped()),
-            Some(contained) => contained.unwrap_or_else(|p| {
+        let call = inflight.run(entangle_core::fault::contain(call));
+        match self.revocation.run(plugin_id, call).await {
+            Err(revoked) => Err(revoked.into()),
+            Ok(None) => Err(stopped()),
+            Ok(Some(contained)) => contained.unwrap_or_else(|p| {
                 Err(RuntimeError::HostPanicked {
                     plugin: plugin_id.clone(),
                     message: p.message,
@@ -1512,13 +1533,12 @@ impl Kernel {
                 to: Box::new(plugin_id.clone()),
                 message,
             };
-            let outcome = entangle_core::fault::contain(plugin.run_migrate(
-                &self.engine,
-                &from,
-                MIGRATE_TIMEOUT_MS,
-            ))
-            .await
-            .map_err(|p| failed(format!("panicked: {}", p.message)))?;
+            let hook = plugin.run_migrate(&self.engine, &from, MIGRATE_TIMEOUT_MS);
+            let outcome = self
+                .revocation
+                .run(plugin_id, entangle_core::fault::contain(hook))
+                .await?
+                .map_err(|p| failed(format!("panicked: {}", p.message)))?;
             match outcome {
                 Ok(entangle_host::MigrateOutcome::NoHook) => {}
                 Ok(entangle_host::MigrateOutcome::Migrated) => migrated = true,
@@ -1660,7 +1680,7 @@ impl Kernel {
         }
         // Held for the whole stream: a plugin with a stream in progress is
         // active and never torn down for idleness.
-        let stopped = || RuntimeError::Stopped(plugin_id.clone());
+        let stopped = || self.stopped(plugin_id);
         let instance = inflight
             .run(self.instance(&plugin))
             .await
@@ -1686,12 +1706,15 @@ impl Kernel {
             timeout_ms,
             entangle_host::state::ResourceLimits::default(),
         ));
-        let result = inflight.run(run).await.ok_or_else(stopped)?.map_err(|p| {
-            RuntimeError::HostPanicked {
+        let result = self
+            .revocation
+            .run(plugin_id, inflight.run(run))
+            .await?
+            .ok_or_else(stopped)?
+            .map_err(|p| RuntimeError::HostPanicked {
                 plugin: plugin_id.clone(),
                 message: p.message,
-            }
-        })?;
+            })?;
         Ok(result?)
     }
 
@@ -2517,7 +2540,7 @@ impl StreamRecorder<'_> {
         let message = match result {
             Ok(_) => None,
             Err(RuntimeError::Host(entangle_host::HostError::Timeout(_)))
-            | Err(RuntimeError::Stopped(_)) => None,
+            | Err(RuntimeError::Stopped(_) | RuntimeError::PublisherRevoked(_)) => None,
             Err(_) if torn_down => None,
             Err(e) => Some(e.to_string()),
         };

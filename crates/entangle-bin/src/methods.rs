@@ -23,6 +23,8 @@
 //!   plugin's declared capabilities and their grant state (granted / denied /
 //!   revoked / not-granted)
 //! - `perms/revoke` → params `{ "plugin_id", "capability" }` → `{ "withdrawn": [ids], "plugin_id" }`
+//! - `trust/apply-revocations` → `TrustApplyRevocationsResult`: read the set of
+//!   revoked publishers again and unload their plugins (see [`crate::trust`])
 //! - `logs/read`    → params `LogsReadParams` → `LogsReadResult` (see [`crate::obs`])
 //! - `trace/get`    → params `TraceGetParams` → `TraceGetResult` (see [`crate::obs`])
 //!
@@ -320,6 +322,12 @@ async fn route(mut req: Req, line: impl AsRef<str>, state: &Arc<DaemonState>) ->
         m if m == method::DIAG_MESH => handle_diag_mesh(req.id, req.params, state).await,
         m if m == method::PERMS_LIST => handle_perms_list(req.id, req.params, state),
         m if m == method::PERMS_REVOKE => handle_perms_revoke(req.id, req.params, state),
+        m if m == method::TRUST_APPLY_REVOCATIONS => {
+            match crate::trust::apply_revocations(state).await {
+                Ok(applied) => ok_resp(req.id, applied),
+                Err(e) => error_resp(req.id, -32000, format!("server error: {e}")),
+            }
+        }
         m if m == method::LOGS_READ => {
             crate::obs::handle_logs_read(req.id, req.params, state).await
         }

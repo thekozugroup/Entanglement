@@ -101,7 +101,8 @@ fn two_plugin_catalog(root: &Path) -> PathBuf {
 /// Number of entries in the on-disk keyring.
 fn keyring_entries(tmp: &TempDir) -> Vec<String> {
     let path = entangle_dir(tmp).join("keyring.toml");
-    let kr = entangle_signing::Keyring::load(&path).expect("keyring must load");
+    let kr = entangle_signing::Keyring::load(&path, &entangle_signing::RevocationSet::new())
+        .expect("keyring must load");
     kr.entries()
         .map(|e| format!("{}:{}", hex::encode(e.fingerprint), e.publisher_name))
         .collect()
@@ -402,8 +403,11 @@ fn install_builds_signs_and_trusts_the_users_own_key() {
     );
     let bundle: entangle_signing::SignatureBundle =
         toml::from_str(&std::fs::read_to_string(dist.join("plugin.wasm.sig")).unwrap()).unwrap();
-    let keyring =
-        entangle_signing::Keyring::load(&entangle_dir(&tmp).join("keyring.toml")).unwrap();
+    let keyring = entangle_signing::Keyring::load(
+        &entangle_dir(&tmp).join("keyring.toml"),
+        &entangle_signing::RevocationSet::new(),
+    )
+    .unwrap();
     entangle_signing::verify_artifact(
         &std::fs::read(dist.join("plugin.wasm")).unwrap(),
         &std::fs::read(dist.join("entangle.toml")).unwrap(),

@@ -10,7 +10,10 @@ use entangle_bin::plugin_state::{
 use entangle_bin::precompile::{Precompiler, COSIGN_PAUSE};
 use entangle_runtime::{AotCacheConfig, Kernel, KernelConfig};
 use entangle_scheduler::{WorkerInfo, WorkerPool};
-use entangle_signing::{sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE;
+use entangle_signing::{
+    sign_artifact, CosignPolicy, IdentityKeyPair, Keyring, RevocationSet, TrustEntry,
+};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -124,7 +127,7 @@ impl Home {
             }),
             ..KernelConfig::default()
         };
-        let keyring = Keyring::load(&self.path("keyring.toml")).unwrap();
+        let keyring = Keyring::load(&self.path("keyring.toml"), &RevocationSet::new()).unwrap();
         Arc::new(Kernel::new(config, keyring).unwrap())
     }
 
@@ -231,6 +234,7 @@ async fn precompiling_pauses_when_cosign_cannot_be_used_and_tries_again() {
         home.kernel(Duration::from_secs(1)),
         home.path("plugins"),
         home.path("keyring.toml"),
+        home.path(PUBLISHER_REVOCATIONS_FILE),
     );
     assert_eq!(precompiler.step().await, None);
     assert_eq!(home.runs(), 1, "the step ends with the first package");
@@ -264,6 +268,7 @@ async fn maintenance_goes_on_while_a_precompile_step_waits_for_cosign() {
         Arc::clone(&kernel),
         home.path("plugins"),
         home.path("keyring.toml"),
+        home.path(PUBLISHER_REVOCATIONS_FILE),
     )));
     let (shutdown, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(maintenance.run(rx));
@@ -301,6 +306,7 @@ fn the_end_of_the_process_waits_for_a_check_of_the_precompiler() {
         Arc::clone(&kernel),
         home.path("plugins"),
         home.path("keyring.toml"),
+        home.path(PUBLISHER_REVOCATIONS_FILE),
     );
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.spawn(async move { precompiler.step().await });

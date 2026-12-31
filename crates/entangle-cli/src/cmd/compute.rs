@@ -29,7 +29,6 @@ use entangle_rpc::{
 };
 use entangle_runtime::Kernel;
 use entangle_scheduler::{DispatchResult, Dispatcher, WorkerPool, Workload};
-use entangle_signing::Keyring;
 use entangle_types::{
     peer_id::PeerId,
     plugin_id::PluginId,
@@ -197,7 +196,7 @@ fn rpc_client() -> RpcClient {
 
 pub(super) fn build_kernel() -> anyhow::Result<Kernel> {
     let kr_path = config::keyring_path();
-    let keyring = Keyring::load(&kr_path)?;
+    let keyring = config::load_keyring(&kr_path)?;
     Kernel::new(config::kernel_config()?, keyring)
         .map_err(|e| anyhow::anyhow!("failed to build kernel: {e}"))
 }

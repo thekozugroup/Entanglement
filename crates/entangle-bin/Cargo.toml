@@ -53,6 +53,7 @@ hyper-util = { workspace = true }
 http-body-util = { workspace = true }
 bytes = { workspace = true }
 parking_lot = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 hyper = { workspace = true, features = ["client", "http1"] }
@@ -63,4 +64,3 @@ entangle-peers   = { path = "../entangle-peers" }
 entangle-host    = { workspace = true }
 entangle-mesh-iroh = { workspace = true }
 serde_json       = { workspace = true }
-hex              = { workspace = true }

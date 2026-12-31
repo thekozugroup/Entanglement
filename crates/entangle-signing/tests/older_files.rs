@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use entangle_signing::{
     shamir, sign_artifact_at, verify_artifact, IdentityKeyPair, IdentityPublicKey, Keyring,
-    Signature, SignatureBundle,
+    RevocationSet, Signature, SignatureBundle,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -65,7 +65,7 @@ fn a_key_file_with_another_public_key_is_refused() {
 
 #[test]
 fn an_older_package_verifies_against_an_older_keyring() {
-    let keyring = Keyring::load(&fixture("state/keyring.toml")).unwrap();
+    let keyring = Keyring::load(&fixture("state/keyring.toml"), &RevocationSet::new()).unwrap();
     let artifact = std::fs::read(fixture("package/artifact.bin")).unwrap();
     let manifest = std::fs::read(fixture("package/manifest.txt")).unwrap();
     let bundle: SignatureBundle = toml::from_str(&text("package/artifact.bin.sig")).unwrap();

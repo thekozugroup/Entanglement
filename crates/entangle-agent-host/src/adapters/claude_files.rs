@@ -1121,7 +1121,10 @@ mod tests {
 
         // `--config`: the session's own directory.
         let file = f.root.join("mine.json");
-        f.write("mine.json", json!({"mcpServers": {"c": server(json!("x"))}}));
+        f.write(
+            "mine.json",
+            json!({"mcpServers": {"c": server(json!("x"))}}),
+        );
         let d = discover_file(&file).unwrap();
         let h = d.servers["c"].settings.headers_helper.clone().unwrap();
         assert_eq!((h.cwd, h.environment), (None, HelperEnvironment::Inherited));

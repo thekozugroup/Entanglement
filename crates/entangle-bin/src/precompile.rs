@@ -7,9 +7,9 @@
 //!
 //! Each call of [`Precompiler::step`] gives at most one package to the
 //! compiler, and none while a plugin call or stream is running. A package is
-//! looked at once per daemon run, and again when its files or the keyring
-//! change, so that an entry the cache's size limit evicts is not compiled
-//! again every time. One held back by the policy is asked about at every step.
+//! looked at once per daemon run, and again when its files, the keyring or the
+//! set of revoked publishers change, so that an entry the cache's size limit
+//! evicts is not compiled again every time. One held back by the policy is asked about at every step.
 //!
 //! A compilation cannot be interrupted. It runs on a thread that nothing waits
 //! for at shutdown, and a marker in the cache directory records it, so that a
@@ -23,7 +23,7 @@
 use crate::state::DaemonState;
 use entangle_fsutil::FileStamp;
 use entangle_runtime::{Kernel, PrecompilePlan, Precompiled, RuntimeError};
-use entangle_signing::Keyring;
+use entangle_signing::{Keyring, KeyringError, RevocationSet};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,13 +35,14 @@ use tokio::time::Instant;
 pub const COSIGN_PAUSE: Duration = Duration::from_secs(600);
 
 /// The files whose change makes a package worth another look.
-type Stamps = [Option<FileStamp>; 6];
+type Stamps = [Option<FileStamp>; 7];
 
 /// Compiles installed packages into the kernel's AOT cache, one per step.
 pub struct Precompiler {
     kernel: Arc<Kernel>,
     packages: PathBuf,
     keyring: PathBuf,
+    revocations: PathBuf,
     seen: HashMap<PathBuf, Stamps>,
     keyring_unreadable: bool,
     refresh_policy: Box<dyn Fn() + Send + Sync>,
@@ -50,12 +51,18 @@ pub struct Precompiler {
 
 impl Precompiler {
     /// For the packages under `packages`, verified against the keyring file
-    /// at `keyring`.
-    pub fn new(kernel: Arc<Kernel>, packages: PathBuf, keyring: PathBuf) -> Self {
+    /// at `keyring` without the keys that the set at `revocations` revokes.
+    pub fn new(
+        kernel: Arc<Kernel>,
+        packages: PathBuf,
+        keyring: PathBuf,
+        revocations: PathBuf,
+    ) -> Self {
         Self {
             kernel,
             packages,
             keyring,
+            revocations,
             seen: HashMap::new(),
             keyring_unreadable: false,
             refresh_policy: Box::new(|| {}),
@@ -65,8 +72,13 @@ impl Precompiler {
 
     /// [`Precompiler::new`] for the kernel of a running daemon, which re-reads
     /// `[plugins] disabled` from its config.toml at each step.
-    pub fn for_daemon(state: Arc<DaemonState>, packages: PathBuf, keyring: PathBuf) -> Self {
-        Self::new(Arc::clone(&state.kernel), packages, keyring)
+    pub fn for_daemon(
+        state: Arc<DaemonState>,
+        packages: PathBuf,
+        keyring: PathBuf,
+        revocations: PathBuf,
+    ) -> Self {
+        Self::new(Arc::clone(&state.kernel), packages, keyring, revocations)
             .with_policy_refresh(move || state.refresh_disabled_plugins())
     }
 
@@ -85,14 +97,17 @@ impl Precompiler {
             return None;
         }
         (self.refresh_policy)();
-        // Taken before the keyring is read, and the same for every package of
-        // this step: a keyring replaced meanwhile must not be recorded as the
+        // Taken before the two files are read, and the same for every package
+        // of this step: a file replaced meanwhile must not be recorded as the
         // one that a package was checked against.
-        let keyring_stamp = FileStamp::of(&self.keyring).ok().flatten();
-        let keyring_settled = keyring_stamp.is_none_or(|stamp| stamp.is_settled());
+        let trust = [&self.keyring, &self.revocations].map(|p| FileStamp::of(p).ok().flatten());
+        let trust_settled = trust.iter().flatten().all(FileStamp::is_settled);
         // Read at each step, so a publisher removed since the daemon started
         // is not compiled for. A keyring that cannot be read trusts nobody.
-        let keyring = match Keyring::load(&self.keyring) {
+        let keyring = RevocationSet::load(&self.revocations)
+            .map_err(KeyringError::from)
+            .and_then(|revoked| Keyring::load(&self.keyring, &revoked));
+        let keyring = match keyring {
             Ok(keyring) => {
                 self.keyring_unreadable = false;
                 Arc::new(keyring)
@@ -113,13 +128,13 @@ impl Precompiler {
             if !self.kernel.is_idle() {
                 return None;
             }
-            let stamps = stamps(&dir, keyring_stamp);
+            let stamps = stamps(&dir, trust);
             if self.seen.get(&dir) == Some(&stamps) {
                 continue;
             }
             // A file changed within the clock's resolution can keep its
             // stamp: look again at the next step.
-            let settled = keyring_settled && stamps.iter().flatten().all(FileStamp::is_settled);
+            let settled = trust_settled && stamps.iter().flatten().all(FileStamp::is_settled);
             let (kernel, package, keyring) =
                 (Arc::clone(&self.kernel), dir.clone(), Arc::clone(&keyring));
             let plan = checked(move || kernel.plan_precompile(&package, &keyring)).await;
@@ -256,7 +271,8 @@ fn contained<T>(
     }
 }
 
-fn stamps(dir: &Path, keyring: Option<FileStamp>) -> Stamps {
+/// `trust`: the stamps of the keyring and of the set of revoked publishers.
+fn stamps(dir: &Path, [keyring, revocations]: [Option<FileStamp>; 2]) -> Stamps {
     let of = |path: PathBuf| FileStamp::of(&path).ok().flatten();
     let signature = dir.join(format!("{}.sig", entangle_runtime::loader::WASM_ARTIFACT));
     [
@@ -266,6 +282,7 @@ fn stamps(dir: &Path, keyring: Option<FileStamp>) -> Stamps {
         of(signature),
         of(dir.join(entangle_runtime::loader::NATIVE_ARTIFACT)),
         keyring,
+        revocations,
     ]
 }
 
