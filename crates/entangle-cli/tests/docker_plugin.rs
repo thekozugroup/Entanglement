@@ -95,7 +95,11 @@ fn success(cmd: &mut std::process::Command) -> String {
 async fn daemon(home: &Path) -> entangle_rpc::Client {
     let dir = home.join(".entangle");
     let cfg = config::load_config(&dir.join("config.toml")).unwrap();
-    let keyring = Keyring::load(&dir.join("keyring.toml")).unwrap();
+    let keyring = Keyring::load(
+        &dir.join("keyring.toml"),
+        &entangle_signing::RevocationSet::new(),
+    )
+    .unwrap();
     let kernel = Arc::new(Kernel::new(config::kernel_config(&cfg, &dir), keyring).unwrap());
     let pool = WorkerPool::new();
     let identity = IdentityKeyPair::generate();

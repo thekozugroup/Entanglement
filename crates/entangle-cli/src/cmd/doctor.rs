@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::config::{self, entangle_dir};
 use entangle_peers::{PeerStore, TrustLevel};
-use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_signing::{IdentityKeyPair, Keyring, RevocationSet};
 
 // ---------------------------------------------------------------------------
 // Result types
@@ -173,7 +173,8 @@ fn check_config() -> CheckResult {
 
 fn check_keyring() -> CheckResult {
     let path = config::keyring_path();
-    match Keyring::load(&path) {
+    // Only counts the entries, revoked or not.
+    match Keyring::load(&path, &RevocationSet::new()) {
         Err(e) => CheckResult::fail(
             "keyring",
             "unusable: no plugin can be loaded, and the daemon does not start",

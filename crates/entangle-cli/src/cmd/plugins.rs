@@ -21,7 +21,6 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use clap::{Args, Subcommand};
 use entangle_rpc::{Client as RpcClient, RpcError};
 use entangle_runtime::Kernel;
-use entangle_signing::Keyring;
 use entangle_types::plugin_id::PluginId;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -695,7 +694,7 @@ use crate::daemon_not_running_error;
 
 fn build_kernel() -> anyhow::Result<Kernel> {
     let kr_path = config::keyring_path();
-    let keyring = Keyring::load(&kr_path)?;
+    let keyring = config::load_keyring(&kr_path)?;
     let kernel = Kernel::new(config::kernel_config()?, keyring)?;
     Ok(kernel)
 }

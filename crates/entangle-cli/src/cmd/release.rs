@@ -336,10 +336,11 @@ fn release_trust(opts: &VerifyOptions) -> Result<Keyring> {
     match &opts.release_key {
         Some(hex_key) => {
             let mut ring = Keyring::new();
+            ring.apply_revocations(&config::load_revocations()?);
             ring.add(entry_from_hex(hex_key, "explicit --release-key")?);
             Ok(ring)
         }
-        None => Keyring::load(&opts.release_keyring)
+        None => config::load_keyring(&opts.release_keyring)
             .with_context(|| format!("loading {}", opts.release_keyring.display())),
     }
 }
@@ -482,6 +483,7 @@ fn entry_from_hex(public_key_hex: &str, name: &str) -> Result<TrustEntry> {
 fn add_key(public_key_hex: &str, name: &str, ring_path: &Path) -> Result<()> {
     let entry = entry_from_hex(public_key_hex, name)?;
     let fp = hex::encode(entry.fingerprint);
+    super::keyring::refuse_revoked(&entry.fingerprint)?;
     Keyring::edit(ring_path, |ring| {
         ring.add(entry);
         anyhow::Ok(())

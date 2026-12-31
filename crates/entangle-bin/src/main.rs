@@ -16,7 +16,7 @@ use entangle_mesh_local::{Discovery, DiscoveryConfig, HardwareAdvert, LocalPeer}
 use entangle_peers::PeerStore;
 use entangle_runtime::{Kernel, KeyringSource};
 use entangle_scheduler::{Dispatcher, PeerDirectory, RemoteDispatch, WorkerPool};
-use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_signing::IdentityKeyPair;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -84,6 +84,8 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     let config_dir = config::default_config_dir().context("resolving config directory")?;
     let config_path = config_dir.join("config.toml");
     let keyring_path = config_dir.join("keyring.toml");
+    let revocations_path =
+        config_dir.join(entangle_signing::revocation::PUBLISHER_REVOCATIONS_FILE);
 
     // ── 0. Own the socket and the state directory ─────────────────────────────
     // Before anything is read or changed, so that a second daemon ends here
@@ -156,10 +158,13 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
     }
 
     // ── 2. Load keyring ───────────────────────────────────────────────────────
-    // Read here only to refuse a damaged file at start. The kernel gets the
-    // path and reads the file again for each plugin or metric load, so
-    // `entangle keyring add` and `remove` need no restart.
-    let publishers = Keyring::load(&keyring_path)
+    // Read here only to refuse a damaged file at start: the keyring, or the
+    // set of revoked publishers. The kernel gets the paths and reads both
+    // files again for each plugin or metric load, so `entangle keyring add`
+    // and `remove` need no restart.
+    let keyring = KeyringSource::file(&keyring_path, &revocations_path);
+    let publishers = keyring
+        .load()
         .context("loading the publisher keyring")?
         .entries()
         .count();
@@ -194,7 +199,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
         );
     }
     let kernel = Arc::new(
-        Kernel::new(kernel_cfg, KeyringSource::file(&keyring_path))
+        Kernel::new(kernel_cfg, keyring)
             .context("initializing runtime kernel")?
             .with_metrics(registry.clone()),
     );
@@ -479,6 +484,7 @@ async fn run(args: RunArgs) -> anyhow::Result<()> {
             state.kernel.clone(),
             config_dir.join("plugins"),
             keyring_path.clone(),
+            revocations_path.clone(),
         )
     });
     let maint = MaintenanceLoop::new(Default::default())

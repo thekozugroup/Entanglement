@@ -78,7 +78,7 @@ use entangle_scheduler::{
     HeldToken, PeerDirectory, RoutePolicy, StaticAllowlist, StaticTokens, TransportKind,
     TransportRouter, Workload,
 };
-use entangle_signing::{IdentityKeyPair, Keyring};
+use entangle_signing::IdentityKeyPair;
 use entangle_types::{
     peer_id::PeerId,
     plugin_id::PluginId,
@@ -813,7 +813,7 @@ fn with_notes(error: anyhow::Error, notes: &[String]) -> anyhow::Error {
 }
 
 async fn run_local(a: &StreamArgs, task: &StreamingTask, plugin: &PluginId) -> anyhow::Result<()> {
-    let keyring = Keyring::load(&config::keyring_path())?;
+    let keyring = config::load_keyring(&config::keyring_path())?;
     // The same config-honouring kernel as `compute dispatch --allow-local`:
     // a local stream is never more permissive than the daemon would be.
     let kernel = Arc::new(
@@ -1163,7 +1163,7 @@ mod tests {
         use entangle_mesh_tailscale::{AclMode, AddressPolicy, TailnetState, TailscaleStatus};
         use entangle_runtime::KernelConfig;
         use entangle_scheduler::stream::StreamOutcome;
-        use entangle_signing::{sign_artifact, TrustEntry};
+        use entangle_signing::{sign_artifact, Keyring, TrustEntry};
 
         const DEADLINE: Duration = Duration::from_secs(30);
 

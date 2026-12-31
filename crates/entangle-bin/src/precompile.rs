@@ -7,36 +7,44 @@
 //!
 //! Each call of [`Precompiler::step`] compiles at most one package, and none
 //! while a plugin call or stream is running. A package is looked at once per
-//! daemon run, and again when its files or the keyring change, so that an
+//! daemon run, and again when its files, the keyring or the set of revoked
+//! publishers change, so that an
 //! entry the cache's size limit evicts is not compiled again every time.
 
 use entangle_fsutil::FileStamp;
 use entangle_runtime::{Kernel, Precompiled};
-use entangle_signing::Keyring;
+use entangle_signing::{Keyring, KeyringError, RevocationSet};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The files whose change makes a package worth another look.
-type Stamps = [Option<FileStamp>; 6];
+type Stamps = [Option<FileStamp>; 7];
 
 /// Compiles installed packages into the kernel's AOT cache, one per step.
 pub struct Precompiler {
     kernel: Arc<Kernel>,
     packages: PathBuf,
     keyring: PathBuf,
+    revocations: PathBuf,
     seen: HashMap<PathBuf, Stamps>,
     keyring_unreadable: bool,
 }
 
 impl Precompiler {
     /// For the packages under `packages`, verified against the keyring file
-    /// at `keyring`.
-    pub fn new(kernel: Arc<Kernel>, packages: PathBuf, keyring: PathBuf) -> Self {
+    /// at `keyring` without the keys that the set at `revocations` revokes.
+    pub fn new(
+        kernel: Arc<Kernel>,
+        packages: PathBuf,
+        keyring: PathBuf,
+        revocations: PathBuf,
+    ) -> Self {
         Self {
             kernel,
             packages,
             keyring,
+            revocations,
             seen: HashMap::new(),
             keyring_unreadable: false,
         }
@@ -47,7 +55,10 @@ impl Precompiler {
     pub async fn step(&mut self) -> Option<PathBuf> {
         // Read at each step, so a publisher removed since the daemon started
         // is not compiled for. A keyring that cannot be read trusts nobody.
-        let keyring = match Keyring::load(&self.keyring) {
+        let keyring = RevocationSet::load(&self.revocations)
+            .map_err(KeyringError::from)
+            .and_then(|revoked| Keyring::load(&self.keyring, &revoked));
+        let keyring = match keyring {
             Ok(keyring) => {
                 self.keyring_unreadable = false;
                 Arc::new(keyring)
@@ -107,6 +118,7 @@ impl Precompiler {
             of(signature),
             of(dir.join(entangle_runtime::loader::NATIVE_ARTIFACT)),
             of(self.keyring.clone()),
+            of(self.revocations.clone()),
         ]
     }
 

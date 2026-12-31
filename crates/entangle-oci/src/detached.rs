@@ -169,6 +169,9 @@ pub fn verify_archive_signature(
             hex::encode(sha)
         )));
     }
+    if keyring.is_revoked(&fp) {
+        return Err(VerificationError::from(entangle_signing::RevokedKey::new(&fp)).into());
+    }
     let entry = keyring
         .lookup(&fp)
         .ok_or(VerificationError::UnknownPublisher)?;

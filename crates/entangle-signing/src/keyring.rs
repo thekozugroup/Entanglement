@@ -7,7 +7,7 @@
 //! a reader never sees half a file, and every change goes through
 //! [`Keyring::edit`], which holds a lock from the read to the write.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,7 @@ use entangle_fsutil::{read_state_file, resolve_symlink, write_private_atomically
 use thiserror::Error;
 
 use crate::keypair::IdentityPublicKey;
+use crate::revocation::{RevocationError, RevocationSet};
 
 /// The largest keyring file that is read or written (4 MiB, roughly 15,000
 /// publishers).
@@ -58,6 +59,10 @@ pub enum KeyringError {
         /// The fingerprint (hex) in the entry.
         fingerprint: String,
     },
+    /// The set of revoked publishers cannot be used, so no key of the keyring
+    /// can be trusted.
+    #[error(transparent)]
+    Revocations(#[from] RevocationError),
     /// The file cannot be locked or written. It still has its old content.
     #[error("ENTANGLE-E0439: cannot change the keyring {}: {source}", path.display())]
     Unwritable {
@@ -102,9 +107,15 @@ struct KeyringFile {
 }
 
 /// An in-memory set of trusted publisher keys, keyed by 16-byte fingerprint.
+///
+/// The keyring also knows which keys are revoked on this node. A revoked key
+/// keeps its entry (a lift makes it count again), but [`Keyring::lookup`] does
+/// not find it.
 #[derive(Clone, Debug, Default)]
 pub struct Keyring {
     entries: HashMap<[u8; 16], TrustEntry>,
+    /// Never written to the keyring file; may name keys without an entry.
+    revoked: BTreeSet<[u8; 16]>,
 }
 
 impl Keyring {
@@ -123,22 +134,50 @@ impl Keyring {
         self.entries.remove(fp)
     }
 
-    /// Look up an entry by fingerprint.
+    /// Look up a trusted key by fingerprint. A revoked key is not found.
+    ///
+    /// Use this, not [`Keyring::entries`], to decide whether a key is trusted.
     pub fn lookup(&self, fp: &[u8; 16]) -> Option<&TrustEntry> {
-        self.entries.get(fp)
+        self.entries.get(fp).filter(|_| !self.is_revoked(fp))
     }
 
-    /// Iterate over all entries.
+    /// Whether the key is revoked on this node, with or without an entry. A
+    /// verifier asks this before [`Keyring::lookup`], to report a revoked key
+    /// as such and not as unknown.
+    pub fn is_revoked(&self, fp: &[u8; 16]) -> bool {
+        self.revoked.contains(fp)
+    }
+
+    /// The fingerprints of all revoked keys.
+    pub fn revoked_keys(&self) -> &BTreeSet<[u8; 16]> {
+        &self.revoked
+    }
+
+    /// Trust no key that `set` revokes, from now on. Replaces what an earlier
+    /// call set. [`Keyring::load`] does this; a keyring that is built in
+    /// memory needs the call.
+    pub fn apply_revocations(&mut self, set: &RevocationSet) {
+        self.revoked = set.revoked_keys();
+    }
+
+    /// Iterate over all entries, those of revoked keys included.
     pub fn entries(&self) -> impl Iterator<Item = &TrustEntry> {
         self.entries.values()
     }
 
-    /// Load a keyring from a TOML file.
+    /// Load a keyring from a TOML file. No key that `revoked` revokes is
+    /// trusted ([`Keyring::apply_revocations`]).
     ///
     /// Only a missing file is an empty keyring. A file that cannot be read or
     /// parsed, or that has an entry whose public key does not match its
     /// fingerprint, is an error.
-    pub fn load(path: &Path) -> Result<Self, KeyringError> {
+    pub fn load(path: &Path, revoked: &RevocationSet) -> Result<Self, KeyringError> {
+        let mut keyring = Self::read(path)?;
+        keyring.apply_revocations(revoked);
+        Ok(keyring)
+    }
+
+    fn read(path: &Path) -> Result<Self, KeyringError> {
         let contents = read_state_file(path, MAX_KEYRING_BYTES).map_err(|source| {
             KeyringError::Unreadable {
                 path: path.to_path_buf(),
@@ -176,6 +215,9 @@ impl Keyring {
     /// Nothing is written when `change` fails or leaves an existing file's
     /// entries as they were. A missing file is created. `change` runs with the
     /// lock held, so it must not wait for the user.
+    ///
+    /// `change` gets the entries only: it does not learn which keys are
+    /// revoked. Whoever adds a key checks that first.
     pub fn edit<T, E: From<KeyringError>>(
         path: &Path,
         change: impl FnOnce(&mut Self) -> Result<T, E>,
@@ -184,7 +226,7 @@ impl Keyring {
             path: path.to_path_buf(),
             source,
         })?;
-        let old = Self::load(path)?;
+        let old = Self::read(path)?;
         let mut new = old.clone();
         let out = change(&mut new)?;
         if new.entries != old.entries || !path.exists() {
@@ -295,8 +337,12 @@ mod tests {
         }
     }
 
+    fn load(path: &Path) -> Result<Keyring, KeyringError> {
+        Keyring::load(path, &RevocationSet::new())
+    }
+
     fn count(path: &Path) -> usize {
-        Keyring::load(path).unwrap().entries().count()
+        load(path).unwrap().entries().count()
     }
 
     #[test]
@@ -346,7 +392,7 @@ mod tests {
         kr.add(entry(4));
         kr.save(&path).unwrap();
 
-        let loaded = Keyring::load(&path).unwrap();
+        let loaded = load(&path).unwrap();
         assert_eq!(loaded.lookup(&entry(3).fingerprint), Some(&entry(3)));
         assert_eq!(loaded.lookup(&entry(4).fingerprint), Some(&entry(4)));
     }
@@ -464,14 +510,14 @@ mod tests {
             .set_len(MAX_KEYRING_BYTES + 1)
             .unwrap();
         for path in [dir.path().to_path_buf(), file.join("keyring.toml"), huge] {
-            let err = Keyring::load(&path).unwrap_err();
+            let err = load(&path).unwrap_err();
             assert!(matches!(err, KeyringError::Unreadable { .. }), "{err}");
             assert!(err.to_string().contains("ENTANGLE-E0436"), "{err}");
         }
 
         let bad = dir.path().join("bad.toml");
         std::fs::write(&bad, "entries = []\nentries = 1\n").unwrap();
-        let err = Keyring::load(&bad).unwrap_err().to_string();
+        let err = load(&bad).unwrap_err().to_string();
         assert!(err.contains("ENTANGLE-E0437"), "{err}");
         assert!(err.contains("line 2") && !err.contains('\n'), "{err}");
     }
@@ -488,7 +534,7 @@ mod tests {
         kr.add(entry(3));
         kr.add(forged);
         kr.save(&path).unwrap();
-        let err = Keyring::load(&path).unwrap_err();
+        let err = load(&path).unwrap_err();
         assert!(
             matches!(&err, KeyringError::EntryMismatch { name, .. } if name == "publisher-1"),
             "{err}"
@@ -512,5 +558,45 @@ mod tests {
         .unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(count(&target), 1);
+    }
+
+    /// A revoked key keeps its entry on disk and in memory, and is trusted by
+    /// nobody who looks it up.
+    #[test]
+    fn a_revoked_key_is_listed_but_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyring.toml");
+        let mut kr = Keyring::new();
+        kr.add(entry(1));
+        kr.add(entry(2));
+        kr.save(&path).unwrap();
+        let mut set = RevocationSet::new();
+        let own = crate::IdentityKeyPair::from_seed(&[9; 32]);
+        let revoked = entry(1).fingerprint;
+        set.revoke(revoked, "", 0, &own).unwrap();
+
+        let loaded = Keyring::load(&path, &set).unwrap();
+        assert!(loaded.is_revoked(&revoked) && loaded.lookup(&revoked).is_none());
+        assert!(loaded.lookup(&entry(2).fingerprint).is_some());
+        assert_eq!(loaded.entries().count(), 2);
+
+        // Neither a save nor an edit loses the entry or stores the set.
+        loaded.save(&path).unwrap();
+        Keyring::edit(&path, |kr| {
+            assert!(kr.lookup(&revoked).is_some());
+            kr.add(entry(3));
+            Ok::<_, KeyringError>(())
+        })
+        .unwrap();
+        assert_eq!(count(&path), 3);
+
+        set.lift(&revoked, 1);
+        let mut kr = Keyring::load(&path, &set).unwrap();
+        assert!(kr.lookup(&revoked).is_some());
+        // A key that is revoked before it has an entry.
+        set.revoke(entry(4).fingerprint, "", 0, &own).unwrap();
+        kr.apply_revocations(&set);
+        kr.add(entry(4));
+        assert!(kr.lookup(&entry(4).fingerprint).is_none());
     }
 }

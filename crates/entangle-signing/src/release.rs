@@ -10,7 +10,7 @@
 //! The signature is over a domain-separated BLAKE3 digest of the artifact, so
 //! a release signature can never be replayed as a plugin signature.
 
-use crate::{IdentityKeyPair, Keyring, Signature, TrustEntry};
+use crate::{IdentityKeyPair, Keyring, RevokedKey, Signature, TrustEntry};
 
 /// Domain separator for the release-signature digest.
 const RELEASE_DOMAIN: &str = "entangle.release.signature.v1";
@@ -38,6 +38,9 @@ pub enum ReleaseSigError {
     /// The signing key is not in the release keyring.
     #[error("ENTANGLE-E0843: release key {0} is not in the release keyring")]
     UnknownKey(String),
+    /// The signing key is revoked on this node (`ENTANGLE-E0951`).
+    #[error(transparent)]
+    Revoked(#[from] RevokedKey),
     /// The Ed25519 signature does not verify.
     #[error("ENTANGLE-E0844: release signature does not verify: {0}")]
     BadSignature(String),
@@ -104,6 +107,9 @@ pub fn verify_release<'k>(
     let fp: [u8; 16] = fp_bytes
         .try_into()
         .map_err(|_| ReleaseSigError::Malformed("key_fingerprint is not 16 bytes".into()))?;
+    if release_keyring.is_revoked(&fp) {
+        return Err(RevokedKey::new(&fp).into());
+    }
     let entry = release_keyring
         .lookup(&fp)
         .ok_or_else(|| ReleaseSigError::UnknownKey(sig.key_fingerprint.clone()))?;
@@ -146,6 +152,14 @@ mod tests {
         assert!(matches!(
             verify_release(b"tarball", &sig, &ring_for(&other)),
             Err(ReleaseSigError::UnknownKey(_))
+        ));
+        let mut revoked = ring.clone();
+        let mut set = crate::RevocationSet::new();
+        set.revoke(k.fingerprint(), "", 0, &other).unwrap();
+        revoked.apply_revocations(&set);
+        assert!(matches!(
+            verify_release(b"tarball", &sig, &revoked),
+            Err(ReleaseSigError::Revoked(_))
         ));
         let mut forged = sig.clone();
         forged.signature = sign_release(b"x", &other).signature;

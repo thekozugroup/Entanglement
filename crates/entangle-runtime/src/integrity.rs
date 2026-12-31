@@ -22,11 +22,16 @@ use entangle_types::task::IntegrityPolicy;
 /// range table in `entangle-types::errors` for the workspace-wide map.
 #[derive(Debug, thiserror::Error, Clone)]
 pub enum IntegrityError {
-    /// The submitter's keyring file cannot be used, so no metric publisher can
-    /// be judged. Carries the `ENTANGLE-E0436` to `E0438` of
+    /// The submitter's keyring file or its set of revoked publishers cannot be
+    /// used, so no metric publisher can be judged. Carries the
+    /// `ENTANGLE-E0436` to `E0438` or `E0950` of
     /// [`KeyringError`](entangle_signing::KeyringError).
     #[error("{0}")]
     KeyringUnusable(std::sync::Arc<entangle_signing::KeyringError>),
+    /// The metric's publisher key is revoked on the submitter
+    /// (`ENTANGLE-E0951`).
+    #[error(transparent)]
+    MetricPublisherRevoked(#[from] entangle_signing::RevokedKey),
     /// Two or more replicas returned different output hashes.
     ///
     /// Carries `ENTANGLE-E0305`; it used `E0301` until that code was reserved

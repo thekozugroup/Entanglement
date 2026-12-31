@@ -27,7 +27,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use entangle_signing::{
-    IdentityKeyPair, IdentityPublicKey, Keyring, KeyringError, Signature, TrustEntry,
+    IdentityKeyPair, IdentityPublicKey, Keyring, KeyringError, RevocationSet, RevokedKey,
+    Signature, TrustEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -157,20 +158,28 @@ impl MirrorKeyring {
         });
     }
 
-    /// Look up a key by fingerprint.
+    /// Whether the key is revoked on this node. The key stays in
+    /// [`MirrorKeyring::entries`], so a ring whose only key is revoked still
+    /// counts as "mirror keys are configured".
+    pub fn is_revoked(&self, fp: &[u8; 16]) -> bool {
+        self.0.is_revoked(fp)
+    }
+
+    /// Look up a key by fingerprint. A revoked key is not found.
     pub fn lookup(&self, fp: &[u8; 16]) -> Option<&TrustEntry> {
         self.0.lookup(fp)
     }
 
-    /// All entries.
+    /// All entries, revoked keys included.
     pub fn entries(&self) -> impl Iterator<Item = &TrustEntry> {
         self.0.entries()
     }
 
     /// Load from a TOML file (same `[[entries]]` schema as `keyring.toml`).
-    /// A missing file is an empty keyring.
-    pub fn load(path: &Path) -> Result<Self> {
-        Keyring::load(path)
+    /// A missing file is an empty keyring. The keys in `revoked` stay in the
+    /// ring, but no listing verifies against them.
+    pub fn load(path: &Path, revoked: &RevocationSet) -> Result<Self> {
+        Keyring::load(path, revoked)
             .map(Self)
             .map_err(|e: KeyringError| OciError::MirrorKeys(format!("{}: {e}", path.display())))
     }
@@ -184,9 +193,10 @@ impl MirrorKeyring {
 
     /// Fingerprints that are in both this ring and `publishers`. A key that is
     /// trusted for both roles weakens the separation; operators should be told.
+    /// Revoked keys are compared too: a lift would bring the overlap back.
     pub fn overlap_with(&self, publishers: &Keyring) -> Vec<String> {
         self.entries()
-            .filter(|e| publishers.lookup(&e.fingerprint).is_some())
+            .filter(|e| publishers.entries().any(|p| p.fingerprint == e.fingerprint))
             .map(|e| hex::encode(e.fingerprint))
             .collect()
     }
@@ -252,6 +262,9 @@ pub fn verify_listing(
     else {
         return invalid("signature names a malformed key fingerprint".into());
     };
+    if keys.is_revoked(&fp) {
+        return invalid(RevokedKey::new(&fp).to_string());
+    }
     let Some(entry) = keys.lookup(&fp) else {
         return invalid(format!(
             "listing signed by key {} which is not in the mirror keyring",

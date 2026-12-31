@@ -54,6 +54,7 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 use entangle_oci::{PackageFiles, FILE_PROVENANCE};
+use entangle_signing::RevokedKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -1908,6 +1909,11 @@ pub fn verify_rebuild(
     }
     // The signature is part of the package: an unchecked or bad one is a
     // FAIL, so `--rebuild` is never weaker than the plain signature check.
+    if keyring.is_some_and(|kr| kr.is_revoked(&bundle.publisher_fingerprint)) {
+        return Ok(Fail(
+            RevokedKey::new(&bundle.publisher_fingerprint).to_string(),
+        ));
+    }
     let Some(kr) = keyring.filter(|kr| kr.lookup(&bundle.publisher_fingerprint).is_some()) else {
         return Ok(Fail(format!(
             "publisher {fingerprint} is not in the keyring, so the package signature cannot be \
