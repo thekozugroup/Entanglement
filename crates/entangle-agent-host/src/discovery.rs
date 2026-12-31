@@ -297,12 +297,16 @@ pub(crate) fn repository_dirs(cwd: &Utf8Path) -> Vec<Utf8PathBuf> {
     vec![cwd.to_owned()]
 }
 
+/// The error for a path, named by `what`, that is not UTF-8.
+pub(crate) fn not_utf8(what: &str, path: &std::path::Path) -> AdapterError {
+    AdapterError::Io(printable(&format!("non-UTF-8 {what} {}", path.display())))
+}
+
 /// The current directory with symbolic links resolved.
 pub(crate) fn current_dir() -> Result<Utf8PathBuf, AdapterError> {
     let cwd = std::env::current_dir().map_err(|e| AdapterError::Io(e.to_string()))?;
     let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-    Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|p| AdapterError::Io(format!("non-UTF-8 current directory {}", p.display())))
+    Utf8PathBuf::from_path_buf(cwd).map_err(|p| not_utf8("current directory", &p))
 }
 
 /// `$HOME`.
@@ -320,7 +324,7 @@ pub(crate) fn env_dir(var: &str) -> Result<Option<Utf8PathBuf>, AdapterError> {
         None => Ok(None),
         Some(v) => Utf8PathBuf::from_path_buf(v.into())
             .map(Some)
-            .map_err(|p| AdapterError::Io(format!("non-UTF-8 {var} {}", p.display()))),
+            .map_err(|p| not_utf8(var, &p)),
     }
 }
 

@@ -543,6 +543,46 @@ fn control_characters_in_server_names_are_escaped() {
     );
 }
 
+/// The same for the directory of the session, also when it is not UTF-8, and
+/// for a path of the command line.
+#[test]
+fn a_directory_name_does_not_begin_a_line() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let f = Fixture::new();
+    fs::create_dir_all(f.path("p\nnote: forged/.git")).unwrap();
+    // With the sandbox, which names the writable directories.
+    let mut cmd = f.entangle();
+    cmd.args(["agent", "run", "claude-code", "--bin"])
+        .arg(f.path("agent.sh"))
+        .current_dir(f.path("p\nnote: forged"));
+    let err = String::from_utf8(cmd.output().unwrap().stderr).unwrap();
+    // Not every host can confine the agent.
+    if err.contains("; writable: ") {
+        assert!(err.contains(r"/p\nnote: forged, "), "{err}");
+    }
+    assert!(!err.contains("\nnote: forged"), "{err}");
+    let missing = f.path("no\nnote: forged");
+    let missing = missing.to_str().unwrap();
+    let err = stderr(&mut f.run("claude-code", &["--config", missing]), false);
+    assert!(err.contains(r"/no\nnote: forged"), "{err}");
+    assert!(!err.contains("\nnote: forged"), "{err}");
+    let dir = f
+        .path("repo")
+        .join(std::ffi::OsStr::from_bytes(b"x\xff\nnote: forged"));
+    // Not every file system has such names.
+    if fs::create_dir(&dir).is_err() {
+        return;
+    }
+    for agent in ["claude-code", "codex", "opencode"] {
+        let err = stderr(f.run(agent, &[]).current_dir(&dir), false);
+        assert!(
+            err.contains("non-UTF-8 current directory"),
+            "{agent}: {err}"
+        );
+        assert!(!err.contains("\nnote: forged"), "{agent}: {err}");
+    }
+}
+
 /// An error about a TOML file has several lines, which stay separate; a key
 /// that it names does not add one.
 #[test]

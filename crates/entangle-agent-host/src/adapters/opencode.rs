@@ -35,8 +35,8 @@ use super::{
 };
 use crate::control_files::{printable, Compare, ControlFile, Original};
 use crate::discovery::{
-    duration, env_dir, file_context, home, read_copied, read_named, read_optional, sent_env,
-    Discovery, FoundServer, NamedFile, Scope, ServerSettings,
+    duration, env_dir, file_context, home, not_utf8, read_copied, read_named, read_optional,
+    sent_env, Discovery, FoundServer, NamedFile, Scope, ServerSettings,
 };
 use crate::errors::AdapterError;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -93,9 +93,7 @@ impl OpenCodeAdapter {
         if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
             return Utf8PathBuf::from_path_buf(x.into())
                 .map(|d| d.join("opencode"))
-                .map_err(|p| {
-                    AdapterError::Io(format!("non-UTF-8 XDG_CONFIG_HOME {}", p.display()))
-                });
+                .map_err(|p| not_utf8("XDG_CONFIG_HOME", &p));
         }
         let home = std::env::var("HOME").map_err(|_| AdapterError::Io("HOME unset".into()))?;
         Ok(Utf8PathBuf::from(home).join(".config/opencode"))
@@ -106,8 +104,7 @@ impl OpenCodeAdapter {
             return Ok(d.clone());
         }
         let cwd = std::env::current_dir().map_err(|e| AdapterError::Io(e.to_string()))?;
-        Utf8PathBuf::from_path_buf(cwd)
-            .map_err(|p| AdapterError::Io(format!("non-UTF-8 current directory {}", p.display())))
+        Utf8PathBuf::from_path_buf(cwd).map_err(|p| not_utf8("current directory", &p))
     }
 
     /// Whether the adapter was made with [`with_dirs`](Self::with_dirs).
