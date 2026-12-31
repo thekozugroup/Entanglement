@@ -2435,6 +2435,10 @@ If lines were evicted before they were read, a notice is printed on stderr.
 
 Bounds and limits:
 
+When the reader of the output goes away (`entangle logs scheduler | head -1`),
+`entangle logs` ends with status 0. Other `entangle` commands end without a
+message too, but with status 141, as a program does that SIGPIPE ended.
+
 ```toml
 [logs]
 lines_per_source = 1000   # per plugin and per subsystem; 16..=100000
