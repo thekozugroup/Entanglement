@@ -683,3 +683,40 @@ fn doctor_and_version_name_the_compiler_of_the_build() {
     assert!(built_with.starts_with("rustc 1."), "{built_with}");
     assert_eq!(line("doctor", "rust-toolchain"), built_with);
 }
+
+/// The daemon does not start with a config.toml that is a link to nothing. No
+/// command takes it for a missing file, which would mean the defaults.
+#[cfg(unix)]
+#[test]
+fn a_config_that_links_to_nothing_is_not_taken_for_the_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".entangle");
+    fs::create_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink("missing.toml", state.join("config.toml")).unwrap();
+
+    let output = doctor_cmd(dir.path()).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let row = |name: &str| {
+        text.lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name))
+            .unwrap_or_else(|| panic!("no row {name}:\n{text}"))
+    };
+    assert!(row("config").contains("[fail]"), "{text}");
+    assert!(row("tailscale").contains("cannot read"), "{text}");
+
+    for args in [
+        &["config", "get", "security.max_tier_allowed"][..],
+        &["plugins", "list", "--allow-local"],
+        &["init", "--non-interactive"],
+    ] {
+        let out = Command::cargo_bin("entangle")
+            .unwrap()
+            .args(args)
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        assert!(text.contains("config.toml"), "{args:?}: {text}");
+    }
+}

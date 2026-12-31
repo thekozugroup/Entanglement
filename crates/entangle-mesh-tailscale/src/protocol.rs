@@ -19,7 +19,7 @@
 //! * Both are read under a small fixed cap (70 bytes) that is compared with the
 //!   declared length before anything is allocated, and under the handshake
 //!   timeout, so a silent peer cannot hold the connection open at this step.
-//! * The server re-checks its allowlist (`entangle-on-top`) before parsing
+//! * The server asks again whether the peer may be connected before parsing
 //!   the selection, as it does before every request.
 //! * A server built before protocol selection existed answers the selection
 //!   record as if it were a request; the client sees an answer without the

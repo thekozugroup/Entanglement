@@ -1091,6 +1091,10 @@ impl PeerAllowlist for LiveAllowlist {
     fn is_allowed(&self, peer: &PeerId) -> bool {
         self.0.lock().unwrap().contains(peer)
     }
+
+    fn is_revoked(&self, _peer: &PeerId) -> bool {
+        false
+    }
 }
 
 #[tokio::test]
@@ -1121,6 +1125,47 @@ async fn a_revoked_peer_is_not_served_on_its_open_connection() {
         1,
         "handler ran after revocation"
     );
+}
+
+/// Lists the revoked peers, and no allowed one.
+#[derive(Debug, Default)]
+struct RevokedPeers(std::sync::Mutex<std::collections::HashSet<PeerId>>);
+
+impl PeerAllowlist for RevokedPeers {
+    fn is_allowed(&self, _peer: &PeerId) -> bool {
+        false
+    }
+
+    fn is_revoked(&self, peer: &PeerId) -> bool {
+        self.0.lock().unwrap().contains(peer)
+    }
+}
+
+#[tokio::test]
+async fn trust_tailnet_admits_unlisted_peers_but_no_revoked_one() {
+    let (a, ka) = node(AclMode::TrustTailnet, None).await;
+    let (other, _) = node(AclMode::TrustTailnet, None).await;
+    let list = Arc::new(RevokedPeers::default());
+    let as_dyn: Arc<dyn PeerAllowlist> = list.clone();
+    let (b, _) = node(AclMode::TrustTailnet, Some(as_dyn)).await;
+    let handler = Arc::new(Echo(AtomicUsize::new(0)));
+    let (b2, h2) = (b.clone(), Arc::clone(&handler));
+    tokio::spawn(async move { b2.serve(h2).await });
+
+    // Neither is listed.
+    let mut conn = a.connect(&peer_of(&b)).await.unwrap();
+    assert_eq!(conn.request(b"before").await.unwrap(), b"erofeb");
+    let mut unlisted = other.connect(&peer_of(&b)).await.unwrap();
+    assert_eq!(unlisted.request(b"one").await.unwrap(), b"eno");
+
+    list.0.lock().unwrap().insert(id_of(&ka));
+    assert!(conn.request(b"after").await.is_err(), "open connection");
+    let refused = a.connect(&peer_of(&b)).await.unwrap_err().to_string();
+    assert!(refused.contains("rejected us"), "{refused}");
+    assert_eq!(handler.0.load(Ordering::SeqCst), 2, "served after it");
+
+    // The other peer is not affected.
+    assert_eq!(unlisted.request(b"two").await.unwrap(), b"owt");
 }
 
 /// A bounded round publishes the answers in hand at its deadline: a node

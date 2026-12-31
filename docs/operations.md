@@ -288,13 +288,14 @@ use a shorter one.
 |---|---|---|---|
 | `~/.entangle/` | Everything below | `0700` | Created at `0700` by `entangle init`, by the daemon and by a command that is the first to write a file there. At each start the daemon removes group/other bits from an existing directory and logs a warning; if it may not (the directory belongs to another user), it logs that and goes on. `entangle doctor`'s `dir-perms` check warns if group/other bits are set. |
 | `~/.entangle/identity.key` | PEM-encoded Ed25519 keypair — the node's cryptographic identity. `peer_id` is derived from its public key. | `0600` | Written to a private temp file that then gets its name (hard link): the file has mode `0600` and its whole content from the moment it exists, and it never replaces another key. `entangle doctor`'s `identity-perms` check warns otherwise. |
-| `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply, and the daemon logs it). A file that cannot be read is not absent: a symlink whose target is missing, or something else than a regular file, stops the daemon and the commands that need the settings. A file the daemon would refuse fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. |
+| `~/.entangle/config.toml` | Daemon/CLI config (§2). | no enforced mode | Absence is fine (defaults apply, and the daemon logs it). A file that cannot be read is not absent: a symlink whose target is missing, or something else than a regular file, stops the daemon and the commands that need the settings. A file the daemon would refuse fails `entangle doctor`'s `config` check and, in the daemon, fails startup outright. Only the owner of the file can change it with a command (`ENTANGLE-E0754`), as with the keyring below. |
 | `~/.entangle/keyring.toml` | Trusted publisher public keys (for verifying signed plugin artifacts). | `0600` | Every change takes the lock `keyring.toml.lock`, then replaces the file atomically (temp file + rename) with mode `0600`, also when the old file had a looser mode. Do not edit the file while an `entangle` command changes it: an editor does not take the lock. `entangle restore` does not take it either, so run no other `entangle` command that changes a keyring while it runs. Only the owner of the file can change it: `entangle` refuses to replace the keyring of another user (`ENTANGLE-E0439`), also as root, because the owner's daemon could not read the new file. For a system service use `sudo -u entangle env HOME=/var/lib/entangle entangle keyring …`. |
 | `~/.entangle/revoked-publishers.toml` | The publisher keys that are revoked on this node, as signed records, and the revocations that were lifted (`entangle trust`, §13). | `0600` | Every change takes the lock `revoked-publishers.toml.lock`, then replaces the file atomically with mode `0600`. A missing file means that no key is revoked; a file that cannot be used refuses every publisher key (`ENTANGLE-E0950`). |
-| `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. A running daemon follows the file. A missing file means no peers; a file that cannot be read or parsed denies every peer (`ENTANGLE-E0107`, §21a). |
+| `~/.entangle/peers.toml` | Persistent trusted-peer allowlist (pairing results). | `0600` | Written atomically via a mode-`0600` sibling temp file + rename. Only the owner of the file can change it with a command (`ENTANGLE-E0290`), as with the keyring above; the same holds for `revoked-tokens.toml` (§21a). A running daemon follows the file. A missing file means no peers; a file that cannot be read or parsed denies every peer (`ENTANGLE-E0107`, §21a). |
 | `~/.entangle/sock` | The daemon's Unix-domain RPC socket. | `0600` | The server **forces** mode `0600` after bind and **refuses to serve** if any group/other bit remains; every accepted connection is additionally checked against the socket owner's uid via `SO_PEERCRED` (defense-in-depth beyond the mode bit), and its first line must present the token from `~/.entangle/sock.token` (below) or it gets a `-32001` error and is closed before any method runs. |
 | `~/.entangle/sock.token` | Connection token of the RPC socket (`<socket>.token` for a `--socket` elsewhere): 64 hex characters, new at each daemon start. `entangle` and `entangle_rpc::Client` read it and send `{"jsonrpc":"2.0","method":"auth","params":{"token":"…"}}` as the first line of each connection; a raw client (`nc -U`) must do the same. It keeps processes that can connect but cannot read `~/.entangle` — an agent confined by `entangle agent run`'s sandbox — out of the daemon. | `0600` | Written atomically (temp file + rename) before the socket is bound, and only by the daemon that holds `sock.lock`. |
 | `~/.entangle/sock.lock` | File that a running daemon holds locked (`flock`) from before it reads any state until its process ends: one daemon per socket and per state directory (below). The daemon writes its process id and its socket path into it, for the message of a second daemon. It stays after the daemon has stopped; neither the file nor its content is a sign of a running daemon. | `0600` | Created by `entangled run`, or by a command that must not run beside a daemon (`uninstall --purge`, `security set-max-tier`, `config reload`, `plugins disable`) and holds it while it works. If root creates a lock file (this one or `<file>.lock` of another state file), it belongs to the owner of the directory. |
+| `~/.entangle/tmp/` | Private copies of what `cosign` checks (`entangle release verify`, `[trust] require_cosign`), each in a directory of its own while the program runs. Not in `/tmp`, because a sandboxed agent may write there. | `0700` | Created that way when first needed, but not in the state directory of another user: run the command as its owner. The copies are compared with the checked bytes after `cosign` has ended, and removed. What a killed process left behind is removed by a later check, after an hour. |
 | `~/.entangle/aot/` | AOT compilation cache: `cache.key` (32-byte per-node MAC key), `<key>.cwasm` (compiled component) + `<key>.meta` (sidecar with its keyed MAC). See §24. | `0700` directory, `0600` files | Created that way by the daemon; a directory or key file with group/other bits or another owner disables the cache (`ENTANGLE-E0786`); an entry file with them is refused and deleted. |
 | `~/.entangle/plugins.state.toml` | Plugins loaded at shutdown, reloaded at the next start (§23). | `0600` | Written atomically (temp file + rename) with mode `0600` on every load, unload and reload. |
 | `~/.entangle/reputation.toml` | What this node observed about the results of its peers (§11, "Reputation"). Not part of a backup; a missing file only means that nothing was observed yet. An older daemon ignores it. | `0600` | Written atomically (temp file + rename) with mode `0600`, 5 s after a change and when the daemon stops. |
@@ -472,6 +473,7 @@ canonical range table, maintained in
 | E0200–E0203 | Manifest / plugin id validation; malformed (E0202) or unknown (E0203) capability parameters |
 | E0230–E0239 | Cosign requirement for plugins (`[trust] require_cosign`, §21): the program is missing, cannot run or does not finish in 60 s (E0230); the plugin has no cosign signature (E0231); cosign refused it, or the identity or issuer does not match (E0232); the settings name no identity or issuer, or are not valid (E0233). Each refuses the plugin. E0234–E0239 are reserved |
 | E0250–E0259 | The Docker plugin ([`plugins/docker`](../plugins/docker/README.md)): unusable `docker.toml` (E0250), malformed request (E0251), image not in the allowlist (E0252), container of another creator (E0253), mount refused (E0254), Docker unreachable (E0255), refused by Docker (E0256), unusable answer (E0257), too many containers (E0258), forbidden by the configuration (E0259) |
+| E0290–E0293 | Changes of `peers.toml` and `revoked-tokens.toml`: the file cannot be locked or belongs to another user (E0290) |
 | E0300–E0301 | Task execution (output-size limit, timeout) |
 | E0302–E0305 | Integrity policy enforcement (`entangle-runtime`) |
 | E0306–E0349 | Integrity verification: metric trust and loading, policy envelope, semantic quorum, Layer-2 spot-check attestation failure (E0319) (`entangle-runtime::IntegrityError`; see §11) |
@@ -517,6 +519,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0050` | Multi-node mode with no trusted peer in `peers.toml` — daemon refuses to start (§5). |
 | `ENTANGLE-E0107` | `peers.toml` or `revoked-tokens.toml` exists but cannot be read or parsed. Until it is fixed, every peer (or every remote request) is refused (§21a). |
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
+| `ENTANGLE-E0290` | `peers.toml` or `revoked-tokens.toml` cannot be locked, or it belongs to another user (for root: also a new file in another user's directory). It was not changed, so nothing was paired, trusted, removed or revoked. If the message names another owner, run the command as that user (§3). |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
 | `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. (When an earlier attempt was sent and lost, the error is `ENTANGLE-E0402` with the reason of that attempt, because the task may have run; the nodes and what they lack are named at its end.) |
@@ -565,7 +568,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0751` | A shell rc file has a damaged or duplicated wrapper block; run `entangle wrapper repair` (§15). |
 | `ENTANGLE-E0752` | `max_tier_allowed` outside 1..=5 (argument or `config.toml`) (§16). |
 | `ENTANGLE-E0753` | Lowering `max_tier_allowed` over loaded plugins refused: no terminal and no `--force-unload` (§16). |
-| `ENTANGLE-E0754` | `config.toml` could not be edited (not valid TOML, a section has the wrong shape, or its lock file cannot be opened). |
+| `ENTANGLE-E0754` | `config.toml` could not be edited (not valid TOML, a section has the wrong shape, or its lock file cannot be opened), or it belongs to another user (for root: also a new file in another user's directory). It was not changed. If the message names another owner, run the command as that user (§3). |
 | `ENTANGLE-E0756` | A shell rc file could not be read or written (or `$HOME` is unset, or the file is not UTF-8) (§15). |
 | `ENTANGLE-E0757` | `entangle wrapper repair` while wrappers are not enabled (§15). |
 | `ENTANGLE-E0758` | Daemon refused `security/apply-max-tier`: a plugin above the new ceiling was not on the list the operator confirmed (loaded while the prompt waited); nothing changed, re-run to see the current list (§16). |
@@ -876,8 +879,12 @@ tailscale-cli = ""             # empty = `tailscale` on $PATH
   peer that is not in `peers.toml`, or is revoked there, before reading a request, and re-checks
   the allowlist for every request, so after `entangle peers remove` nothing
   more is served on that peer's open connections. A task that was already
-  running is finished and answered (§21, "Revoking"). `trust-tailnet` skips
-  the allowlist but still authenticates identity.
+  running is finished and answered (§21, "Revoking"). `trust-tailnet` also
+  admits authenticated peers that are not in `peers.toml`. A peer that is
+  revoked there is refused, and served nothing more on its open connections,
+  as in the other mode; while `peers.toml` cannot be used, every peer is. A
+  peer that was removed with `entangle peers remove` is unknown, so it may
+  connect again; `entangle mesh revoke` keeps it out.
 * Liveness (`active` / `stopped(reason)` / `uninstalled`) is polled every 5 s
   (5 min once uninstalled); a change must persist for two polls and leaving
   `active` needs 30 s of grace. One log line per transition, target
@@ -896,7 +903,8 @@ that sends anything else. Two gates apply, in order:
 
 1. the transport's: the handshake authenticates the peer's `PeerId`, and in
    `entangle-on-top` the peer must be in `peers.toml` before it can even
-   select a protocol (re-checked for every request and stream frame);
+   select a protocol, in `trust-tailnet` it must not be revoked there
+   (both re-checked for every request and stream frame);
 2. the scheduler's: the peer must be trusted in `peers.toml` (not an
    observer, not revoked; §21a) before any frame it sends is decoded, or it gets
    `not-authorized`.
@@ -1222,6 +1230,10 @@ back up:
   `timeout_ms` plus 10 s for the network) are final. A worker that does not
   have the plugin loaded any more is not a failure of the task either: it moves
   on to another node ("Which node runs a task" above).
+  When a call fails on the worker, the submitter gets the code, the limit that
+  was reached or what the plugin itself answered. What else the worker's error
+  says, such as paths, the plugin's stderr or the state of its sandbox, is in
+  the log of the worker only (`scheduler: remote task failed`).
 * **How long a task may run** — as long as its `timeout_ms` says, on every
   transport; a worker runs no remote task for longer than 5 minutes. The
   transports' own request timeout (30 s) is for control traffic and does not
@@ -3102,8 +3114,11 @@ audited and counted the same way.
   writing to its port is dropped). Without a network grant a plugin cannot
   open a socket at all; with one, an instance has at most 64 sockets open at a
   time, TCP and UDP together, and the next one fails with `new-socket-limit`
-  until the plugin closes one. A plugin that waits for a UDP reply is not told
-  that the peer refused its datagram: it needs a timer of its own, or it waits
+  until the plugin closes one. In the same way an instance has at most 256
+  files and directories open at a time, the directories of its storage grants
+  included; opening another one fails with `insufficient-memory`. A plugin that
+  waits for a UDP reply is not told that the peer refused its datagram: it needs
+  a timer of its own, or it waits
   until the invocation times out. `net.wan` host names are resolved by the
   daemon when an invocation starts — each distinct name once, all at the
   same time, bounded at 5 s and at half the invocation's timeout (a name
@@ -3795,6 +3810,11 @@ and the revocation set, and counts the outcome in
 `entangle_remote_capability_checks_total{path,outcome}` (§14a; `path` is
 `task` or `stream`, `outcome` a fixed set of labels, including
 `tokenless_accepted` while the gate is off).
+
+The log gets one warning for each peer and reason at the first refusal, and
+then at most one a minute, whose `refusals` says how many it stands for. The
+counter counts every refusal. The same holds for requests of a peer that may
+not run work here (§21a), task or stream.
 
 **When the token is attenuated, and late arrival.** The submitter
 attenuates its token per attempt, once that attempt's transport has
