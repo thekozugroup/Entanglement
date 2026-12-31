@@ -168,7 +168,7 @@ async fn max_response_bytes_refuses_an_oversized_reply() {
 #[tokio::test]
 async fn the_answer_to_a_request_that_was_cut_off_is_reported() {
     const REFUSAL: &[u8] =
-        br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"unauthorized"}}"#;
+        b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":\"unauthorized\"}}\n";
     for answer in [REFUSAL, b""] {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("cut.sock");
