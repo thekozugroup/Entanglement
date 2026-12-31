@@ -186,6 +186,91 @@ async fn a_call_runs_in_a_group_or_not_at_all() {
     assert!(err.to_string().contains("ENTANGLE-E0969"), "{err}");
 }
 
+/// Two processes that together use up the time of the manifest.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cpu_time_of_a_call_holds_for_all_its_processes() {
+    let Some(test) = Delegated::new() else { return };
+    let node = Node::new();
+    let kernel = node.kernel(NativeConfig {
+        groups: CgroupState::Ready(GroupParent::open(&test.dir).unwrap()),
+        ..NativeConfig::default()
+    });
+    let id = kernel
+        .load_plugin_from_dir(&node.package("busy", "\n[limits]\ncpu-time-secs = 1\n"))
+        .await
+        .unwrap();
+    let err = kernel.invoke(&id, b"spin:2", 60_000).await.unwrap_err();
+    assert!(err.to_string().contains("ENTANGLE-E0968"), "{err}");
+}
+
+/// The group that a daemon in a unit with `Delegate=pids memory` and
+/// `DelegateSubgroup=` gives to a call. Everywhere else this is skipped.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kernel_enforces_the_limits_of_the_node_for_the_whole_call() {
+    use entangle_sandbox::{cgroup::discover, Mechanism};
+    let groups = discover();
+    let on = match &groups {
+        CgroupState::Ready(parent) => parent.controllers(),
+        other => return support::skip(&format!("{other:?}")),
+    };
+    if !on.pids || !on.memory {
+        return support::skip(&format!("the unit has no controllers: {on:?}"));
+    }
+    // The groups are beside the one of this process.
+    let read = |path: &str| std::fs::read_to_string(path).unwrap();
+    let mounts = read("/proc/self/mountinfo");
+    let mount = mounts
+        .lines()
+        .find(|l| l.contains(" - cgroup2 "))
+        .and_then(|l| l.split(' ').nth(4))
+        .unwrap();
+    let own = read("/proc/self/cgroup");
+    let own = own.lines().find_map(|l| l.strip_prefix("0::/")).unwrap();
+    let unit = Path::new(mount).join(own).parent().unwrap().to_path_buf();
+    let name = format!("entangle.{}.", std::process::id());
+    let group = || {
+        std::fs::read_dir(&unit)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|dir| {
+                dir.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(&name))
+                    && !processes(dir).is_empty()
+            })
+    };
+
+    let node = Node::new();
+    let kernel = Arc::new(node.kernel(NativeConfig {
+        memory_limit_bytes: Some(700 << 20),
+        max_processes: Some(9),
+        groups,
+        ..NativeConfig::default()
+    }));
+    let id = kernel
+        .load_plugin_from_dir(&node.package("counted", ""))
+        .await
+        .unwrap();
+    let own = match kernel.native_sandbox(&id).unwrap().mechanism {
+        Mechanism::Bubblewrap { .. } => 2,
+        _ => 0,
+    };
+    let running = tokio::spawn({
+        let (kernel, id) = (kernel.clone(), id.clone());
+        async move { kernel.invoke(&id, b"sleep:300000", 400_000).await }
+    });
+    eventually("the plugin runs in a group", || group().is_some());
+    let dir = group().unwrap();
+    let limit = |file: &str| read(dir.join(file).to_str().unwrap()).trim().to_owned();
+    assert_eq!(limit("pids.max"), (9 + own).to_string());
+    assert_eq!(limit("memory.max"), (700u64 << 20).to_string());
+    assert_eq!(limit("memory.oom.group"), "1");
+    running.abort();
+    let _ = running.await;
+    // Also for root, which RLIMIT_NPROC does not limit.
+    assert_eq!(ask(&kernel, &id, "threads:20").await, 8);
+}
+
 /// What a kernel with `groups` logs when it loads two plugins.
 async fn log_of_two_loads(groups: CgroupState) -> String {
     #[derive(Clone, Default)]

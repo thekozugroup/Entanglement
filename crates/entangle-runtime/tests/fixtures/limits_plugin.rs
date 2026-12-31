@@ -4,6 +4,7 @@
 //! - `getrlimit:<number>`: the soft limit
 //! - `threads:<n>`: how many of n threads it can start
 //! - `sleep:<ms>`
+//! - `spin:<n>`: compute without end in n processes
 
 use std::io::{Read, Write};
 
@@ -15,6 +16,7 @@ struct Rlimit {
 
 extern "C" {
     fn getrlimit(resource: i32, limit: *mut Rlimit) -> i32;
+    fn fork() -> i32;
 }
 
 fn main() {
@@ -44,6 +46,17 @@ fn main() {
         "sleep" => {
             std::thread::sleep(std::time::Duration::from_millis(n));
             n
+        }
+        "spin" => {
+            for _ in 1..n {
+                // SAFETY: there is one thread; the child only computes.
+                if unsafe { fork() } == 0 {
+                    break;
+                }
+            }
+            loop {
+                std::hint::spin_loop();
+            }
         }
         other => panic!("unknown command {other:?}"),
     };

@@ -553,6 +553,23 @@ fn effective_limits(node: &ResourceLimits, manifest: &PluginLimits) -> ResourceL
     }
 }
 
+/// The limits of the group of one invocation: the numbers that hold for each
+/// process, for all of them together.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn group_limits(limits: &ResourceLimits, mechanism: &Mechanism) -> GroupLimits {
+    // bubblewrap stays in the group with two processes of its own.
+    let own = match mechanism {
+        Mechanism::Bubblewrap { .. } => 2,
+        _ => 0,
+    };
+    GroupLimits {
+        memory_bytes: limits.address_space_bytes,
+        max_processes: limits.max_processes.map(|n| n.saturating_add(own)),
+        cpu_time_secs: limits.cpu_time_secs,
+        oom_kill_all: true,
+    }
+}
+
 /// What `limits` mean for a plugin with `plan`, for the log. Nothing in it
 /// differs between two plugins with the same plan and limits.
 ///
@@ -762,23 +779,6 @@ impl NativePlugin {
         &self.profile
     }
 
-    /// The limits of the group of one invocation: the numbers that hold for
-    /// each process, for all of them together.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    fn group_limits(&self, limits: &ResourceLimits) -> GroupLimits {
-        // bubblewrap stays in the group with two processes of its own.
-        let own = match self.plan.mechanism {
-            Mechanism::Bubblewrap { .. } => 2,
-            _ => 0,
-        };
-        GroupLimits {
-            memory_bytes: limits.address_space_bytes,
-            max_processes: limits.max_processes.map(|n| n.saturating_add(own)),
-            cpu_time_secs: limits.cpu_time_secs,
-            oom_kill_all: true,
-        }
-    }
-
     /// Run one invocation in a fresh sandboxed process.
     pub async fn invoke(&self, input: &[u8], timeout_ms: u64) -> Result<Vec<u8>, NativeError> {
         #[cfg(not(unix))]
@@ -813,7 +813,9 @@ impl NativePlugin {
             // Where groups are possible, a call without one is refused: it
             // would run with fewer limits than the operator was told.
             let group = match self.groups.parent() {
-                Some(parent) => Some(parent.create(&self.group_limits(&profile.limits))?),
+                Some(parent) => {
+                    Some(parent.create(&group_limits(&profile.limits, &self.plan.mechanism))?)
+                }
                 None => None,
             };
             let entry = group.as_ref().map(|g| g.entry()).transpose()?;
@@ -991,6 +993,32 @@ mod tests {
         assert_eq!(tighter(Some(20), Some(31)), Some(20));
         assert_eq!(tighter(Some(20), Some(6)), Some(6));
         assert_eq!(tighter(None, None), None);
+    }
+
+    #[test]
+    fn the_group_gets_every_limit_of_the_call() {
+        let limits = ResourceLimits {
+            address_space_bytes: Some(700 << 20),
+            cpu_time_secs: Some(3),
+            open_files: Some(11),
+            max_processes: Some(9),
+            max_file_bytes: Some(13),
+        };
+        let want = GroupLimits {
+            memory_bytes: Some(700 << 20),
+            max_processes: Some(9),
+            cpu_time_secs: Some(3),
+            oom_kill_all: true,
+        };
+        assert_eq!(group_limits(&limits, &Mechanism::Landlock { abi: 7 }), want);
+        let bubblewrap = Mechanism::Bubblewrap {
+            path: "/usr/bin/bwrap".into(),
+        };
+        let more = GroupLimits {
+            max_processes: Some(11),
+            ..want
+        };
+        assert_eq!(group_limits(&limits, &bubblewrap), more);
     }
 
     #[test]
