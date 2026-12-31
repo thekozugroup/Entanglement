@@ -65,7 +65,51 @@ jobs:
           # hello-world e2e) compile real components, so the target must exist.
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-      - run: cargo test --locked --workspace
+      # `shell: bash` sets pipefail, so a failed test still fails the step.
+      - run: cargo test --locked --workspace 2>&1 | tee test.log
+        shell: bash
+      # Read by the acceptance job.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: test-log-${{ matrix.os }}
+          path: test.log
+          overwrite: true
+
+  # Spec §16: which proposition passed on which platform. The table is in the
+  # summary of the run and in the artifact `acceptance-matrix`.
+  acceptance:
+    name: acceptance-matrix
+    if: always()
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable branch (no version tags)
+        with:
+          toolchain: "1.91.1"
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: test-log-*
+          path: logs
+      - name: Record the result of every proposition
+        shell: bash
+        run: |
+          logs=()
+          for os in ubuntu-24.04 ubuntu-24.04-arm macos-15 macos-15-intel; do
+            logs+=(--log "$os=logs/test-log-$os/test.log")
+          done
+          status=0
+          cargo xtask acceptance "${logs[@]}" > acceptance.md || status=$?
+          cat acceptance.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: acceptance-matrix
+          path: acceptance.md
+          overwrite: true
 
   trust-footprint:
     name: trust-footprint (L1+L2 LOC budget)
@@ -237,6 +281,7 @@ jobs:
       - fmt
       - clippy
       - test
+      - acceptance
       - trust-footprint
       - vet
       - build-wasm

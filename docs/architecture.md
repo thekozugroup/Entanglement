@@ -2226,6 +2226,8 @@ ATC-BUS-2 (rotation note freshness)
 | Bus-factor | 2 | §12.1 |
 | **Total** | **35** | — |
 
+*Implementation note: `crates/entangle-atc-matrix` shows that each ID has a test. The CI job `acceptance-matrix` shows the results: `cargo xtask acceptance` reads the output of `cargo test` on the four platforms of the `test` job, writes a table of ID and platform to the summary of the run, and fails when an ID did not pass where it is tested. `docs/acceptance.toml` lists the IDs that are tested on one operating system only (ATC-MAX-1 to ATC-MAX-3: Linux), so for those the statement above holds for that system alone. The three-host build of ATC-PKG-2 (`reproducibility.yml`) and the real cosign check of ATC-REL-1 (`release.yml`) are not part of the table.*
+
 Each acceptance test is a falsifiable proposition. The spec asserts: **Phase 1 is "done" iff all 35 propositions pass on CI.** No proposition relaxes; if a proposition cannot be implemented as written, the spec is wrong and the next revision documents the change. |
 | D4 | Plugins distributed via OCI **or** signed HTTPS tarball | Hobbyist-friendly; same Ed25519 trust root |
 | D5 | biscuit-auth with curated templates + revocation gossip | Attenuable + offline-verifiable + recoverable from compromise |
