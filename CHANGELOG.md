@@ -12,7 +12,7 @@ Covers the work since commit `43cdef5`, up to commit `834c4467` (895 non-merge c
 These matter if you ran an earlier build of this repository.
 
 Mesh
-- The scheduler wire version is 3. Update all nodes of a mesh together: nodes with different versions refuse each other's tasks (`ENTANGLE-E0330`).
+- The scheduler wire version is 4 and the wire version of streams is 2. Update all nodes of a mesh together: nodes with different versions refuse each other's tasks (`ENTANGLE-E0330`) and streams (`E0360`).
 - Remote work needs a capability token. Run `entangle pair` again with each peer that holds none (`ENTANGLE-E0450`). While you migrate, `[trust] require_capability_tokens = false` accepts requests without a token.
 - `entangle pair` over the network uses protocol version 2. Both devices need the same version (`ENTANGLE-E0707`); earlier pairings stay valid. Without a terminal the command needs `--yes`.
 - Only peers with trust level `trusted` submit and run work. A `peers.toml` that cannot be used denies every peer (`ENTANGLE-E0107`), and the daemon does not start with it. With a `revoked-tokens.toml` that cannot be used the daemon starts, but accepts no capability token (`ENTANGLE-E0463`).
@@ -22,7 +22,7 @@ Mesh
 - With `"iroh"` in `[mesh] transports` the daemon also listens on IPv6, and asks the router (UPnP, PCP, NAT-PMP) to forward a public UDP port to its endpoint. Turn these off with `[scheduler] bind = "0.0.0.0:0"` and `port_mapping = false`.
 
 Daemon and configuration
-- An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[agent]`, `[native]`, `[runtime.inference]`, `[telemetry.trace_store]`, or `task_slots` and `cost` in `[scheduler]`. Remove them before you go back.
+- An older build refuses a `config.toml` with sections or keys it does not know, such as `[node]`, `[logs]`, `[trust]`, `[agent]`, `[compute]`, `[native]`, `[runtime.inference]`, `[telemetry.trace_store]`, or `task_slots` and `cost` in `[scheduler]`. Remove them before you go back.
 - Update `entangle` and `entangled` together. Every RPC connection presents the token from `<socket>.token`, raw socket clients included. `security set-max-tier` and `config reload` do not change the tier ceiling of an older daemon (`ENTANGLE-E0877`).
 - A state file that is a symbolic link to a missing file counts as a file that cannot be read, not as an absent one. With such a `config.toml` the daemon does not start; such a trust file denies what it governs. `entangle init`, `install` and `quickstart` stop before they write anything if one of the files they set up is such a link. A `config.toml` must be a regular file of at most 4 MiB.
 - The daemon removes the access of the group and of others from its state directory when it starts, and logs that. If another user needs to read that directory, change this before you update.
@@ -60,6 +60,7 @@ Transports and scheduling
 - A transport is chosen per peer, in the order of `[mesh] transports`, with `[mesh] preferred` and `[mesh.overrides]`. The next one is tried only if a connection fails. Metrics and diag name the transport.
 - Peer addresses may name a host, and may name a relay (`?relay=<url>`); `[scheduler] relay_urls` selects other relays than the public ones. Relays and `relay_urls` have an effect only with `"iroh"` in `[mesh] transports`. Two devices that both use relays learn each other's relay address when they pair over the network; after `entangle pair --manual`, and for a peer found over mDNS, copy the address with `?relay=` by hand. A peer is dialled over every address and relay that is known; `[scheduler] bind` takes one IPv4 and one IPv6 address.
 - Placement by measured values: every node asks its workers about every 20 s for their cores, memory, GPU, NPU, load, cost and loaded plugins. A one-shot task goes to a node that has the plugin and what the task asks for, a free node before a busy one, and this node is a candidate for its own tasks. `[scheduler] task_slots` and `cost` set what a node tells the others. Until the first report a peer counts with the hardware of its mDNS advert, or else as one core with no memory, GPU or NPU. If no node can run a task, `ENTANGLE-E0404` names what each one lacks.
+- A task or stream can ask for a GPU backend, an NPU and custom resources (`--gpu-backend`, `--npu`, `--resource`; a node declares its own in `[compute.resources]`) and for one build of a plugin (`--component <digest>`). The capability token is bound to both, and the worker checks them before it runs anything (`ENTANGLE-E0214`, `E0216`). `--prefer <peer id>` puts nodes first for `compute dispatch`.
 - `entangle diag mesh [--probe]` and `entangle mesh routes`: for each peer whether it is reachable, and which paths are only configured or did not answer. `mesh routes` also shows when a peer last answered (kept in `last-seen.toml`).
 
 Integrity
@@ -68,13 +69,16 @@ Integrity
 - Reputation of each peer for each policy, kept in `~/.entangle/reputation.toml` over a restart. A peer whose score falls below 0.80 gets no task of that policy for 24 h.
 - Replay spot-checks of accepted results (`[scheduler] spot_check_probability`, default 0.01; `spot_check_max_concurrent`; `ENTANGLE-E0319`). They cover only `deterministic` and `semantic-equivalent` tasks, run after the result was returned, and do not change it.
 - Metric plugins `metric-bleu-4`, `metric-numerical-l2-relative`, `metric-embedding-cosine`, `metric-image-ssim` (PNG, JPEG) and `metric-logprob-kl`.
-- Submit-time determinism check (`ENTANGLE-E0470`); `TrustedExecutor` results record the component digest.
+- Submit-time determinism check: a `deterministic` task is refused if the manifest declares side effects (`ENTANGLE-E0470`) or the component imports a clock, random numbers or sockets (`E0220`). `--assume-deterministic` overrides the check of the imports for one task.
+- Every result records the digest of the component that produced it (`Component:`), as the executor reports it.
+- `[compute.peers] trusted` lists the nodes for `trusted-executor` tasks that name none. With `[compute] refuse_metrics` a node refuses tasks that are compared with certain metrics (`ENTANGLE-E0217`).
 
 Scheduler failure handling
 - Retries of one-shot tasks after a worker is lost, with a cancel to the lost attempt. No retry after a timeout, refusal, mismatch or plugin error.
 - Speculative backup copies (`[scheduler] speculation*`, off by default).
 - In the `entangle-scheduler` library only: streaming retry from the input, a choice of stall reaction, stall blame, moving on from an executor that is busy or lacks the plugin, an idle timeout (`ENTANGLE-E0373`), a minimum of useful output and the counter `entangle_scheduler_streams_stalled_total`. No command or configuration key turns them on. `entangle compute stream` waits on a stall and does not restart.
-- Workload presets `--workload a|b|b-federated|c`; `b`, `b-federated` and `c` work only with `compute dispatch`, and `compute stream` accepts only `a` (`ENTANGLE-E0473`). NPU and measured round-trip time in placement.
+- Workload presets `--workload a|a-federated|b|b-federated|c`; all but `a` work only with `compute dispatch` (`ENTANGLE-E0473`). NPU and measured round-trip time in placement.
+- With workload `c` or `--rerun-failed`, a task whose plugin fails runs once more, on another node if there is one. If the second run succeeds, the result is marked as `flaky`. The side effects of the plugin then happen twice.
 
 Streaming
 - Streaming tasks: credit flow control, heartbeat, signed chunks bound to the request, caps on bytes and chunks, partial-result policies.
@@ -133,6 +137,8 @@ Distribution and release
 - `entangle release verify` (Ed25519 release key and cosign, identity pinned to the tag); `entangle release key split|combine` (2 of 3 by default).
 - Release workflows: a tag builds each target twice and creates a signed draft; a separate manual run checks that the commit is on `main`, the CI results, current advisories and every file again, then publishes it. Linux programs need glibc 2.35 or later.
 - Acceptance scripts (`scripts/acceptance`) check the programs on a LAN, behind NAT, on a private tailnet, with a real Docker daemon, from a release archive, and in a virtual machine with systemd control groups; `docs/testing.md` describes them. CI also checks links and anchors in the Markdown files.
+- The direct dependencies of the trust layer are pinned to exact versions, and every CI build uses the committed lock files. CI checks with cargo-vet that every dependency has an imported audit or a recorded exemption. The project has no audit of its own yet, and an exemption is not a review.
+- A CI job records which acceptance proposition passed on which platform (`cargo xtask acceptance`). ATC-MAX-1 to ATC-MAX-3 are tested on Linux only. The job has not run on GitHub yet.
 - CI runs the tests of every catalog plugin and calls each of them once (`scripts/catalog-smoke.py`), and runs the tests that need multicast in a private network namespace (`scripts/ci/multicast-tests.sh`).
 - Maintainer checks `cargo xtask bus-factor`, `commit-share`, `maintainers-check` and `rotation-note-check`; a daily advisory check of all lockfiles; key ceremony and shutdown documents under `docs/governance/`.
 
@@ -145,7 +151,9 @@ Tokens
 - A remote task runs as long as its own deadline, not at most 30 s; a worker runs none for longer than 5 minutes. A worker that is silent for a third of the task's timeout (at least 6 s, at most 20 s) counts as lost (`ENTANGLE-E0328`, `E0329`), and the retry starts at once. A missed deadline (`E0331`) cancels the task.
 - Two devices are paired only if both users say yes. If one says no, stops the command or does not answer within 300 s, neither device stores anything (`ENTANGLE-E0708` to `E0710`). Capability tokens are sent after both answers. The copy-paste channel has a fourth blob, GRANT.
 - `entangle pair` uses only the relays that the daemon may use: none without `"iroh"` in `[mesh] transports` or with `[scheduler] relay = false`.
-- A task whose worker has not loaded the plugin moves to another node, and this uses up none of its attempts.
+- A task whose worker has not loaded the plugin, has another build of it than the task names, or lacks a resource moves to another node, and this uses up none of its attempts.
+- A task or stream that asks for a GPU needs a capability token with the restriction `compute.gpu-job`. The node that submits it adds the restriction by itself.
+- A failure of the plugin itself has the remote code `plugin-failed`; `execution` is left for timeouts and limits.
 - The daemon ends with status 70 when one of its background loops ends, among them discovery, the tailnet, the questions to workers and the metrics endpoint.
 - A transport that does not start is tried again, after 2 s at first and at most every 5 minutes.
 - A node has at most 12 tasks open to one peer over one transport. A further task waits for a place until its own deadline and then fails with `ENTANGLE-E0332`; the peer does not count as unreachable. Control frames have two places of their own.

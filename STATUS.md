@@ -50,7 +50,9 @@ The trust footprint (`cargo xtask loc-budget`, CI job `trust-footprint`) is
 - `atc_matrix_full_coverage` in `crates/entangle-atc-matrix/tests/matrix.rs`
   enforces this as a normal test. It scans `crates/`, `plugins/` and `tools/`
   for functions named `atc_<group>_<n>_...`.
-- The matrix counts tests. It does not show that a CI job passed.
+- The matrix counts tests. The CI job `acceptance-matrix` (`cargo xtask acceptance`) shows
+  which ID passed on which platform; it has not run on GitHub yet. ATC-MAX-1 to ATC-MAX-3
+  are tested on Linux only (`docs/acceptance.toml`).
 
 For these IDs the local test checks less than the ID states:
 
@@ -87,7 +89,7 @@ For these IDs the local test checks less than the ID states:
 | `entangle-oci` | Downloads and uploads plugin packages at OCI registries and reads signed mirror listings |
 | `entangle-peers` | Stores the paired peers with their trust levels (`~/.entangle/peers.toml`) and the revoked tokens |
 | `entangle-pairing` | Pairs two devices with a 6-digit code. Each side trusts the key that it sees at this first contact, after the user compared the fingerprints |
-| `entangle-biscuits` | Issues and checks capability tokens. Remote tasks and streams use the template `mesh.peer`. Nothing uses the templates `compute.gpu-job` and `agent.session` or the bridge tokens with a byte budget (`E0425`) yet |
+| `entangle-biscuits` | Issues and checks capability tokens. Remote tasks and streams use the template `mesh.peer`, and requests for a GPU also `compute.gpu-job`. Nothing uses the template `agent.session` or the bridge tokens with a byte budget (`E0425`) yet |
 | `entangle-scheduler` | Chooses the nodes for tasks and streams, sends the work, retries it and compares replicated results |
 | `entangle-agent-host` | Reads the MCP configuration of claude-code, codex and opencode and runs the gateway of an agent session |
 | `entangle-inference` | Connects to an OpenAI-compatible inference server on the same machine (`[runtime.inference]`); the stream server does not use it yet |
@@ -96,7 +98,7 @@ For these IDs the local test checks less than the ID states:
 | `entangle-cli` (`entangle`) | Is the command line tool |
 | `entangle-bin` (`entangled`) | Is the daemon. It answers the CLI, serves work from peers over the LAN, iroh and Tailscale, and offers `/metrics` |
 | `entangle-bench` | Measures speed with Criterion benchmarks |
-| `tools/xtask` | Holds the development commands: `cargo xtask plugin build <DIR>`, `hello-world build`, `hash-it build`, `bus-factor`, `rotation-note-check`, `loc-budget`, `commit-share`, `maintainers-check` |
+| `tools/xtask` | Holds the development commands: `cargo xtask plugin build <DIR>`, `hello-world build`, `hash-it build`, `bus-factor`, `rotation-note-check`, `loc-budget`, `commit-share`, `maintainers-check`, `acceptance` |
 
 Plugins in the repository:
 
@@ -266,16 +268,22 @@ Each item has tests in the workspace. Details are in
   task placed on it is retried on another worker and fails with `ENTANGLE-E0402` if
   there is none.
 - Slow tasks can get a backup copy (`[scheduler] speculation`, off by default).
-- `--workload a|b|b-federated|c` sets presets for `compute dispatch`;
-  `compute stream` accepts only `a`.
+- A task or stream can ask for cores, memory, a GPU backend, an NPU, custom resources
+  that nodes declare, and one build of the plugin by its digest. Its token is bound to
+  these, and the worker checks them before it runs anything.
+- `--workload a|a-federated|b|b-federated|c` sets presets for `compute dispatch`;
+  `compute stream` accepts only `a`. With `c`, a test whose plugin fails runs once more,
+  and the result says if it was flaky.
 - `entangle compute stream` runs a streaming plugin on one node, with flow control
   and signed chunks. A node runs at most 64 streams at once, 16 of one peer.
 - `entangle image dehaze` spreads the tiles of a photo over this machine and the
   trusted peers and can resume a batch.
 - Integrity policies: `Deterministic` (majority of equal hashes from distinct
   workers), `SemanticEquivalent` (a signed metric plugin compares the outputs) and
-  `TrustedExecutor`. A peer with several faults gets no task of that policy for 24 h;
-  this reputation is kept over a restart.
+  `TrustedExecutor` (the nodes that the task names, or else the list in
+  `[compute.peers] trusted`). A `Deterministic` task is refused if the plugin declares
+  side effects or its component imports a clock or random numbers. A peer with several
+  faults gets no task of that policy for 24 h; this reputation is kept over a restart.
 - By default 1 % of the results accepted under the first two policies are selected to
   be checked again. These checks can lower a peer's reputation; they never change a
   result that was already returned. There is no check if this
@@ -326,8 +334,8 @@ Each item has tests in the workspace. Details are in
 | Revocation of a capability | For wasm plugins, `capability.fetch` is refused at once and a running call that has network access is stopped within about 50 ms. Storage is withdrawn from the next call on. A native plugin is refused from its next call on; a call that already runs keeps its access. The grant returns when the plugin is loaded again; `deny_capabilities` denies for good |
 | Pairing | Over the network both devices need the same version of the pairing protocol. `--yes` accepts the fingerprints without a question. If the device that enters the code cannot store the pairing at the very end, the other one keeps its entry and says so; pair again then. `entangle pair` uses the relays that the daemon may use, and none without `iroh`; `entangle pair --manual` uses no network. Tokens from pairing have no expiry date |
 | `iroh` | A peer is found by a configured address, or by the address with a relay that it sent when the two were paired over the network, not by its node id. If the peer moves to another relay later, pair again or configure its new address. Relay fallback was tested with a local relay. By default the daemon uses the public relays of n0, the company behind iroh, while `iroh` is on; `relay_urls` names others and `relay = false` turns relays off |
-| Placement | Bandwidth is not measured. `task_slots` is advice: a full node still runs what it is given. Until its first report, and for as long as it runs a version without reports, a peer counts with its mDNS advert or as one core without memory or accelerators. The plugin must already be loaded on the node |
-| Version mix | Nodes with different scheduler wire versions refuse each other's tasks (`ENTANGLE-E0330`); update them together. Nodes with and without the present task timeouts work together, but an older worker reports only every 5 s that it is still working, so short timeouts have less margin there |
+| Placement | Bandwidth is not measured, so `--network-bps` has no effect. A worker compares what a task asks for with its hardware; it does not reserve it and does not check the custom resources that its operator declares. `task_slots` is advice: a full node still runs what it is given. Until its first report, and for as long as it runs a version without reports, a peer counts with its mDNS advert or as one core without memory or accelerators. The plugin must already be loaded on the node |
+| Version mix | Nodes with different wire versions of the scheduler (now 4) or of streams (now 2) refuse each other's work (`ENTANGLE-E0330`, `ENTANGLE-E0360`). Update all nodes of a mesh together |
 | Streams | One node, started from the CLI and not through the daemon, without a retry by the CLI |
 | Integrity | `Attested` and `require_attested_inputs` need TEE hardware; `Attested` returns `ENTANGLE-E0304`. Reputation is not shared with other nodes and not part of a backup. Limits of the checks: `docs/operations.md` §11 |
 | Agent sandbox | An additional protection. Do not rely on it alone for an agent that you do not trust. MCP servers run outside it. Without Landlock there is no limit on files, and without network namespaces (Ubuntu 23.10 and later need an AppArmor profile) the limit on hosts is incomplete; the agent then starts with a warning, unless `--require-sandbox` is given. On macOS the agent is confined only with `--require-sandbox`, by a Seatbelt profile that it can go around and that was not tried on a Mac. The CPU time of a whole session is limited for certain only with `--sandbox-cgroup` on Linux 6.12 or later. The lists of API hosts for Codex and OpenCode were not checked against a running session. It was tried with test programs, not with a full interactive session |
@@ -377,8 +385,6 @@ Planned. If a part of an item exists already, the item says so.
 
 **Scheduler**
 
-- Tasks that name the digest of the component they run; all policy options in the
-  CLI and in RPC; a repeated run for flaky tests in workload preset C
 - Streams through the daemon with choice of the worker, retry and a transcript that
   can be verified
 - Large inputs and components sent by digest between paired nodes
@@ -391,8 +397,9 @@ Planned. If a part of an item exists already, the item says so.
 - Backup of plugins and their data, and further checks in `restore`
 - Clearer remedies in the messages of `init`, `wrapper` and `doctor`
 - One stable code for every error, listed in one document
-- Recorded reviews of dependencies. `supply-chain/` holds the configuration
-  of cargo-vet, but no certifications
+- Reviews of dependencies by this project. cargo-vet runs in CI with the audits of
+  other organisations; for most dependencies `supply-chain/` records an exemption,
+  which is not a review
 - Corrections to the specification: it still describes parts of this list as if they
   existed
 
