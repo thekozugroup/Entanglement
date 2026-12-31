@@ -28,6 +28,7 @@
 
 use std::ffi::OsStr;
 use std::io::{Read as _, Seek as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -107,7 +108,52 @@ pub enum Issuer<'a> {
     Regexp(&'a str),
 }
 
-/// Run `cosign verify-blob` for `blob` and its `bundle`.
+/// The file to run for `program`. A path is taken as it is; a plain name is
+/// looked up in `PATH`.
+///
+/// The answer of this program decides whether a plugin is accepted, so the
+/// lookup is stricter than the one of a shell: directories in `PATH` that
+/// are not absolute are left out, because they depend on the working
+/// directory, and a file that every user of the machine could replace is
+/// refused. An owner other than the caller is accepted: package managers
+/// install programs under their own user.
+pub fn locate(program: &Path) -> std::io::Result<PathBuf> {
+    locate_in(program, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn locate_in(program: &Path, search_path: &OsStr) -> std::io::Result<PathBuf> {
+    if program.file_name() != Some(program.as_os_str()) {
+        return Ok(program.to_path_buf());
+    }
+    let found = std::env::split_paths(search_path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(program))
+        .find(|file| {
+            std::fs::metadata(file)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    let real = std::fs::canonicalize(&found)?;
+    for path in [found.parent(), Some(&real), real.parent()]
+        .into_iter()
+        .flatten()
+    {
+        if std::fs::metadata(path)?.permissions().mode() & 0o002 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} is not used, because every user of this machine can write to {}",
+                    found.display(),
+                    path.display()
+                ),
+            ));
+        }
+    }
+    Ok(found)
+}
+
+/// Run `cosign verify-blob` for `blob` and its `bundle`. A plain name in
+/// `program` is looked up with [`locate`].
 ///
 /// Only a zero exit status is an acceptance. The identity expression is
 /// passed as it is: anchor it.
@@ -123,6 +169,7 @@ pub fn verify_blob(
         Issuer::Exact(i) => ("--certificate-oidc-issuer", i),
         Issuer::Regexp(i) => ("--certificate-oidc-issuer-regexp", i),
     };
+    let program = locate(program).map_err(BlobFailure::NotRunnable)?;
     // A file, not a pipe: nothing has to be read while the program runs, and
     // a process it leaves behind cannot keep this one waiting.
     let mut stderr = tempfile::tempfile().map_err(BlobFailure::NotRunnable)?;
@@ -333,10 +380,67 @@ mod tests {
         assert!(e.to_string().contains("not found"), "{e}");
     }
 
+    #[test]
+    fn a_name_is_looked_up_in_absolute_directories_only() {
+        let d = tempfile::tempdir().unwrap();
+        let mode = |p: &Path, mode| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = |name: &str| {
+            let dir = d.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            // Not subject to the umask of the test run.
+            mode(&dir, 0o755);
+            dir
+        };
+        let (empty, bin, open) = (dir("empty"), dir("bin"), dir("open"));
+        for dir in [&bin, &open] {
+            std::fs::write(dir.join("cosign"), "").unwrap();
+            mode(&dir.join("cosign"), 0o755);
+        }
+        // Not executable, so it is passed over.
+        std::fs::write(empty.join("cosign"), "").unwrap();
+        mode(&empty.join("cosign"), 0o644);
+
+        let name = Path::new("cosign");
+        let find = |dirs: &[&Path]| locate_in(name, &std::env::join_paths(dirs).unwrap());
+        let here = Path::new("");
+        assert_eq!(find(&[&empty, &bin]).unwrap(), bin.join("cosign"));
+        // A relative directory is skipped although the file is there.
+        let cwd = std::env::current_dir().unwrap();
+        let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+        let relative = up.join(bin.strip_prefix("/").unwrap());
+        assert!(relative.join("cosign").is_file());
+        for dirs in [vec![here, relative.as_path()], vec![empty.as_path()]] {
+            let e = find(&dirs).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        }
+
+        // Writable by everyone: the directory, the file, or the directory
+        // that a link leads to.
+        let refused = |dir: &Path, why: &Path| {
+            let e = find(&[dir, &bin]).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(e.to_string().ends_with(why.to_str().unwrap()), "{e}");
+        };
+        let real_open = std::fs::canonicalize(&open).unwrap();
+        let links = dir("links");
+        std::os::unix::fs::symlink(open.join("cosign"), links.join("cosign")).unwrap();
+        find(&[&links]).unwrap();
+        mode(&open, 0o1777);
+        refused(&open, &open);
+        refused(&links, &real_open);
+        mode(&open, 0o755);
+        mode(&open.join("cosign"), 0o777);
+        refused(&open, &real_open.join("cosign"));
+        // A path is the caller's own choice.
+        let path = open.join("cosign");
+        assert_eq!(locate_in(&path, OsStr::new("")).unwrap(), path);
+    }
+
     #[cfg(unix)]
     mod with_a_program {
         use super::*;
-        use std::os::unix::fs::PermissionsExt as _;
         use std::sync::OnceLock;
 
         /// A stand-in cosign. It accepts a bundle that reads

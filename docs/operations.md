@@ -1120,7 +1120,8 @@ the profile; everything else is denied.
 
 Fallbacks: **bubblewrap** when Landlock is absent; **Seatbelt** (`sandbox-exec
 -p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
-`/usr/local/bin` or `/run/current-system/sw/bin`, never from `PATH`. On hosts that restrict unprivileged user
+`/usr/local/bin` or `/run/current-system/sw/bin`, and `sandbox-exec` only from
+`/usr/bin`, never from `PATH`. On hosts that restrict unprivileged user
 namespaces (Ubuntu ≥ 23.10 by default) network denial still holds via seccomp
 and Landlock's TCP rules; if only Landlock TCP rules remain, the plan is
 reported as *reduced* (UDP not isolated) rather than silently accepted.
@@ -3038,7 +3039,9 @@ cosign_issuer = 'https://token\.actions\.githubusercontent\.com'
   signature that is refused or by another identity (`E0232`) refuse the plugin.
 - The CLI reads the settings at each command, the daemon when it starts. The
   daemon looks `cosign` up in its own `PATH`; a service often has a short one,
-  so give the absolute path there.
+  so give the absolute path there. In `PATH`, directories that are not absolute
+  are skipped, and a `cosign` is refused (`E0230`) when every user of the
+  machine can write to it or to its directory. An absolute path is not checked.
 - cosign may need the network for the Sigstore trust root. A machine without
   one must have it cached, or every plugin is refused.
 - Plugins you build yourself (`plugins install <NAME>`, `quickstart`) carry no

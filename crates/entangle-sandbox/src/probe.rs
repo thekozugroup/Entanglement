@@ -42,7 +42,7 @@ pub struct HostSupport {
     /// Path of the `bwrap` executable, if one of [`BWRAP_PATHS`] holds one
     /// (Linux).
     pub bubblewrap: Option<PathBuf>,
-    /// Path of `sandbox-exec` (macOS).
+    /// [`SANDBOX_EXEC_PATH`], if it is there (macOS).
     pub sandbox_exec: Option<PathBuf>,
 }
 
@@ -105,28 +105,19 @@ pub fn probe_uncached() -> HostSupport {
             landlock_abi: crate::linux::landlock::abi_version(),
             user_namespaces: crate::linux::userns::probe(),
             seccomp: crate::linux::seccomp::supported(),
-            bubblewrap: BWRAP_PATHS
-                .iter()
-                .map(PathBuf::from)
-                .find(|p| is_executable(p)),
+            bubblewrap: first_executable(&BWRAP_PATHS),
             sandbox_exec: None,
         }
     }
     #[cfg(target_os = "macos")]
     {
-        let fixed = PathBuf::from("/usr/bin/sandbox-exec");
-        let sandbox_exec = if fixed.is_file() {
-            Some(fixed)
-        } else {
-            find_in_path("sandbox-exec")
-        };
         HostSupport {
             platform: Platform::MacOs,
             landlock_abi: None,
             user_namespaces: false,
             seccomp: false,
             bubblewrap: None,
-            sandbox_exec,
+            sandbox_exec: first_executable(&[SANDBOX_EXEC_PATH]),
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -159,7 +150,19 @@ pub const BWRAP_PATHS: [&str; 4] = [
     "/run/current-system/sw/bin/bwrap",
 ];
 
+/// The only `sandbox-exec` that is used. macOS ships it at this path, and
+/// `PATH` is not searched, for the reason given at [`BWRAP_PATHS`].
+pub const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn first_executable(paths: &[&str]) -> Option<PathBuf> {
+    paths.iter().map(PathBuf::from).find(|p| is_executable(p))
+}
+
 /// Look `name` up on `PATH` without spawning anything.
+///
+/// For programs the user chooses, such as an agent. Not for a program that
+/// confines another one: see [`BWRAP_PATHS`].
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
