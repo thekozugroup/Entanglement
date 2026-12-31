@@ -5,28 +5,39 @@
 //! its path dependencies and the workspace files that apply to it), so a
 //! build output next to the source does not count as a change, and a file
 //! that git ignores but the digest covers does.
+//!
+//! The files on disk are compared with the objects of the commit, byte for
+//! byte, as the digests are. The repository's index is not read, because its
+//! entries can hide a change, and no filter or line-ending conversion is
+//! applied. A file that a checkout converts (`eol=crlf`, Git LFS) therefore
+//! counts as changed. So does every file in a submodule: the commit names the
+//! submodule's commit, not its files.
+//!
+//! # Not covered
+//! The objects of the repository are trusted to have the content that their
+//! names promise. Verify against a repository that you cloned yourself.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 
-use crate::cmd::repro::is_digested;
+use crate::cmd::repro::{digested_files, is_digested};
 
 /// A `git` process for the repository containing `dir`, independent of the
 /// variables a git hook sets for its own repository. Settings of the
-/// repository that would start other programs, or make the answer depend on
-/// file modes (not covered by the digests), are switched off.
+/// repository that would start other programs are switched off, and no
+/// transport may be used: a partial clone would otherwise fetch objects that
+/// are asked for, with programs that its configuration names.
 fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args([
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.fileMode=false",
-        "-c",
-        "core.quotePath=false",
-    ]);
+    cmd.arg("--no-pager")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "core.fsmonitor=false"]);
     for var in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -39,8 +50,11 @@ fn git(dir: &Path) -> Command {
     }
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        // A partial clone would otherwise fetch objects that are asked for.
-        .env("GIT_NO_LAZY_FETCH", "1");
+        // `refs/replace/` can put other content under the name of a commit.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        // Older versions of git do not know GIT_NO_LAZY_FETCH.
+        .env("GIT_ALLOW_PROTOCOL", "none");
     cmd
 }
 
@@ -100,59 +114,157 @@ pub fn presence(dir: &Path, commit: &str) -> Presence {
     }
 }
 
-/// The digested files below `sources` that differ from `commit`: changed,
-/// deleted, or not in it. `sources` are directories (digested as
-/// [`crate::cmd::repro::source_digest`] does) and single files; those outside
-/// the repository containing `project` count as differing. `None` when git
-/// cannot tell.
+/// A file or symbolic link in a commit.
+struct TreeEntry {
+    link: bool,
+    id: String,
+}
+
+/// Every file and link of `commit`, by its path below `top`. A submodule is
+/// left out.
+fn tree(top: &Path, commit: &str) -> Option<BTreeMap<PathBuf, TreeEntry>> {
+    let listing = output(git(top).args(["ls-tree", "-r", "-z", "--full-tree", commit]))?;
+    let mut out = BTreeMap::new();
+    for entry in listing.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        // <mode> <type> <object>\t<path>
+        let tab = entry.iter().position(|b| *b == b'\t')?;
+        let mut fields = std::str::from_utf8(&entry[..tab]).ok()?.split(' ');
+        let (mode, kind, id) = (fields.next()?, fields.next()?, fields.next()?);
+        if kind == "blob" {
+            let entry_path = path_from_git(&entry[tab + 1..]);
+            let link = mode == "120000";
+            let id = id.to_owned();
+            out.insert(entry_path, TreeEntry { link, id });
+        }
+    }
+    Some(out)
+}
+
+#[cfg(unix)]
+fn path_from_git(name: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt as _;
+    PathBuf::from(OsStr::from_bytes(name))
+}
+
+#[cfg(not(unix))]
+fn path_from_git(name: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(name).into_owned())
+}
+
+/// The object names git gives to the bytes of `files`.
+fn file_ids(top: &Path, files: &[&Path]) -> Option<Vec<String>> {
+    let mut ids = Vec::with_capacity(files.len());
+    // In groups, because the length of a command line is limited.
+    for group in files.chunks(64) {
+        let mut cmd = git(top);
+        cmd.args(["hash-object", "--no-filters", "--"]).args(group);
+        ids.extend(line(&mut cmd)?.lines().map(str::to_owned));
+    }
+    (ids.len() == files.len()).then_some(ids)
+}
+
+/// The object name git gives to a symbolic link with the text `target`.
+fn link_id(top: &Path, target: &Path) -> Option<String> {
+    let mut child = git(top)
+        .args(["hash-object", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let written = child
+        .stdin
+        .take()?
+        .write_all(target.as_os_str().as_encoded_bytes());
+    let out = child.wait_with_output().ok()?;
+    written.ok()?;
+    let id = out.status.success().then_some(out.stdout)?;
+    Some(String::from_utf8(id).ok()?.trim_end().to_owned())
+}
+
+/// The files of `sources` that differ from `commit`: changed, deleted, or not
+/// in it. A source is a directory (its digested files count, see
+/// [`crate::cmd::repro::source_digest`]), a file, or a symbolic link (its
+/// target path counts). Files outside the repository containing `project`
+/// differ; links outside it are where the checkout is and do not count.
+/// `None` when git cannot tell.
 pub fn changes_since(project: &Path, sources: &[PathBuf], commit: &str) -> Option<Vec<PathBuf>> {
     let top = PathBuf::from(line(git(project).args(["rev-parse", "--show-toplevel"]))?);
-    let mut changed = Vec::new();
+    let tree = tree(&top, commit)?;
+    let mut changed = BTreeSet::new();
+    // Files that the commit has too, and the object it has for them.
+    let mut compare: BTreeMap<PathBuf, &str> = BTreeMap::new();
     for source in sources {
+        if source.is_symlink() {
+            let Ok(below) = source.strip_prefix(&top) else {
+                continue;
+            };
+            let id = link_id(&top, &std::fs::read_link(source).ok()?)?;
+            if !tree.get(below).is_some_and(|e| e.link && e.id == id) {
+                changed.insert(source.clone());
+            }
+            continue;
+        }
         let source = std::fs::canonicalize(source).ok()?;
         let Ok(below) = source.strip_prefix(&top) else {
-            changed.push(source);
+            changed.insert(source);
             continue;
         };
-        let spec = if below.as_os_str().is_empty() {
-            Path::new(".")
+        let files: BTreeSet<PathBuf> = if source.is_dir() {
+            let found = digested_files(&source).ok()?;
+            found.iter().map(|f| source.join(f)).collect()
         } else {
-            below
+            [source.clone()].into()
         };
-        let tracked = output(
-            git(&top)
-                .args(["--literal-pathspecs", "diff", "--name-only", "--no-renames"])
-                .args(["--no-ext-diff", "-z", commit, "--"])
-                .arg(spec),
-        )?;
-        // Without exclude options this lists ignored files too.
-        let untracked = output(
-            git(&top)
-                .args(["--literal-pathspecs", "ls-files", "--others", "-z", "--"])
-                .arg(spec),
-        )?;
-        for name in tracked
-            .split(|b| *b == 0)
-            .chain(untracked.split(|b| *b == 0))
-        {
-            if name.is_empty() {
-                continue;
-            }
-            let path = top.join(String::from_utf8_lossy(name).as_ref());
-            if source.is_file() || is_digested(&source, &path) {
-                changed.push(path);
+        if source.is_dir() {
+            changed.extend(
+                tree.iter()
+                    .filter(|(path, entry)| !entry.link && path.starts_with(below))
+                    .map(|(path, _)| top.join(path))
+                    .filter(|path| is_digested(&source, path) && !files.contains(path)),
+            );
+        }
+        for file in files {
+            match file.strip_prefix(&top).ok().and_then(|f| tree.get(f)) {
+                Some(entry) if !entry.link => {
+                    compare.insert(file, &entry.id);
+                }
+                _ => {
+                    changed.insert(file);
+                }
             }
         }
     }
-    changed.sort();
-    changed.dedup();
-    Some(changed)
+    let files: Vec<&Path> = compare.keys().map(PathBuf::as_path).collect();
+    let ids = file_ids(&top, &files)?;
+    for ((file, committed), id) in compare.iter().zip(ids) {
+        if *committed != id {
+            changed.insert(file.clone());
+        }
+    }
+    Some(changed.into_iter().collect())
+}
+
+/// `true` when a branch, a tag or the checked-out commit of the repository
+/// containing `dir` leads to `commit`. An object that was only fetched, such
+/// as the head of a pull request, is in the repository without that.
+fn is_reachable(dir: &Path, commit: &str) -> bool {
+    let contains = format!("--contains={commit}");
+    line(
+        git(dir)
+            .args(["for-each-ref", "--count=1", "--format=%(refname)"])
+            .arg(contains)
+            .args(["refs/heads", "refs/remotes", "refs/tags"]),
+    )
+    .is_some_and(|name| !name.is_empty())
+        || output(git(dir).args(["merge-base", "--is-ancestor", commit, "HEAD"])).is_some()
 }
 
 /// Clone the repository containing `project` into `into` (which must not
 /// exist) at `commit`, and return the project's directory in the clone. The
 /// clone is local: nothing is fetched from another host, no hook runs, and
-/// submodules are not filled in.
+/// submodules are not filled in. `commit` must be one that a branch, a tag or
+/// `HEAD` leads to: the caller builds it, which runs its code.
 pub fn clone_at(project: &Path, commit: &str, into: &Path) -> Result<PathBuf> {
     if !is_object_name(commit) {
         bail!("{commit:?} is not a git commit");
@@ -162,6 +274,9 @@ pub fn clone_at(project: &Path, commit: &str, into: &Path) -> Result<PathBuf> {
             .with_context(|| format!("{} is not in a git repository", project.display()))
     };
     let (top, prefix) = (ask("--show-toplevel")?, ask("--show-prefix")?);
+    if presence(project, commit) == Presence::Present && !is_reachable(project, commit) {
+        bail!("the repository has the commit, but no branch or tag that contains it");
+    }
     let run = |cmd: &mut Command| -> Result<()> {
         let out = cmd.output().context("running git")?;
         if !out.status.success() {
@@ -178,6 +293,7 @@ pub fn clone_at(project: &Path, commit: &str, into: &Path) -> Result<PathBuf> {
     ];
     let parent = into.parent().unwrap_or_else(|| Path::new("."));
     run(git(parent)
+        .env("GIT_ALLOW_PROTOCOL", "file")
         .args(plain)
         .args(["clone", "--quiet", "--no-checkout", "--no-hardlinks", "--"])
         .arg(&top)
@@ -264,6 +380,98 @@ mod tests {
             changes_since(&project, std::slice::from_ref(&foreign), &second),
             Some(vec![foreign])
         );
+    }
+
+    /// A repository with one committed file, `f` = "one".
+    fn repo(dir: &Path) -> (PathBuf, String) {
+        write(&dir.join("f"), "one");
+        let top = std::fs::canonicalize(dir).unwrap();
+        run(&top, &["init", "-q"]);
+        run(&top, &["add", "-A"]);
+        run(&top, &["commit", "-q", "-m", "one"]);
+        let commit = head_commit(&top).unwrap();
+        (top, commit)
+    }
+
+    #[test]
+    fn the_index_and_replaced_objects_do_not_hide_a_change() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, first) = repo(d.path());
+        let changed = || changes_since(&top, std::slice::from_ref(&top), &first).unwrap();
+        assert!(changed().is_empty());
+        write(&top.join("f"), "two");
+        assert_eq!(changed(), [top.join("f")]);
+        for bit in ["assume-unchanged", "skip-worktree"] {
+            run(&top, &["update-index", &format!("--{bit}"), "f"]);
+            assert_eq!(changed(), [top.join("f")], "{bit}");
+            run(&top, &["update-index", &format!("--no-{bit}"), "f"]);
+        }
+        run(&top, &["commit", "-q", "-am", "two"]);
+        run(&top, &["replace", &first, "HEAD"]);
+        assert_eq!(changed(), [top.join("f")]);
+    }
+
+    #[test]
+    fn files_of_a_submodule_are_not_files_of_the_commit() {
+        let d = tempfile::tempdir().unwrap();
+        repo(&d.path().join("made"));
+        let (top, _) = repo(&d.path().join("outer"));
+        let url = d.path().join("made").display().to_string();
+        let add = ["-c", "protocol.file.allow=always", "submodule", "--quiet"];
+        run(&top, &[&add[..], &["add", &url, "vendor"]].concat());
+        run(&top, &["commit", "-q", "-m", "vendor"]);
+        let commit = head_commit(&top).unwrap();
+        let sources = [top.join("vendor")];
+        assert_eq!(
+            changes_since(&top, &sources, &commit).unwrap(),
+            [top.join("vendor/f")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_count_only_where_they_are_named_as_a_source() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let (top, _) = repo(d.path());
+        symlink("f", top.join("link")).unwrap();
+        run(&top, &["add", "-A"]);
+        run(&top, &["commit", "-q", "-m", "link"]);
+        let commit = head_commit(&top).unwrap();
+        let changed = |sources: &[PathBuf]| changes_since(&top, sources, &commit).unwrap();
+        // Not in the commit, and not covered by the digest either.
+        symlink("/nonexistent", top.join("result")).unwrap();
+        assert!(changed(std::slice::from_ref(&top)).is_empty());
+        assert!(changed(&[top.join("link")]).is_empty());
+        assert_eq!(changed(&[top.join("result")]), [top.join("result")]);
+        // Another target, and a link in the place of a committed file.
+        std::fs::remove_file(top.join("link")).unwrap();
+        symlink("g", top.join("link")).unwrap();
+        assert_eq!(changed(&[top.join("link")]), [top.join("link")]);
+        std::fs::rename(top.join("f"), top.join("g")).unwrap();
+        symlink("g", top.join("f")).unwrap();
+        assert_eq!(
+            changed(std::slice::from_ref(&top)),
+            [top.join("f"), top.join("g")]
+        );
+    }
+
+    #[test]
+    fn only_a_commit_with_a_branch_or_tag_is_cloned() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, first) = repo(&d.path().join("repo"));
+        run(&top, &["checkout", "-q", "-b", "side"]);
+        run(&top, &["commit", "-q", "--allow-empty", "-m", "side"]);
+        let side = head_commit(&top).unwrap();
+        let clone = |commit: &str, into: &str| clone_at(&top, commit, &d.path().join(into));
+        clone(&side, "a").unwrap();
+        run(&top, &["checkout", "-q", "--detach", &first]);
+        run(&top, &["branch", "-q", "-D", "side"]);
+        let e = clone(&side, "b").unwrap_err().to_string();
+        assert!(e.contains("no branch or tag"), "{e}");
+        clone(&first, "c").unwrap();
+        run(&top, &["tag", "kept", &side]);
+        clone(&side, "d").unwrap();
     }
 
     #[test]

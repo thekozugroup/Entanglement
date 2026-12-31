@@ -388,7 +388,8 @@ The package does not depend on where the project, or an SDK checkout it uses by
 path, is on disk. `CARGO_PROFILE_*` variables are ignored, and a build cache
 wrapper in `~/.cargo/config.toml` is not used. Commit before you build a release:
 `provenance.json` names the git commit and says whether the source was exactly
-that commit, and `plugins verify --rebuild` checks both.
+that commit, and `plugins verify --rebuild` checks both. An SDK in a git submodule counts
+as changed, because the commit does not name its files.
 
 These pin rules are hard errors for `entangle plugins build` only. When the
 CLI builds a catalog plugin for you (`plugins install NAME`, `quickstart`) or

@@ -7,6 +7,7 @@ pub(crate) mod agent_state;
 pub mod agent_tools;
 pub mod backup;
 pub mod build_env;
+pub mod build_inputs;
 pub mod catalog;
 pub mod compute;
 pub mod compute_stream;
