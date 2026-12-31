@@ -135,6 +135,18 @@ class Reports(unittest.TestCase):
                 self.assertEqual(document["script"], "some")
                 self.assertEqual([c["name"] for c in document["checks"]], checks)
 
+    def test_a_report_that_cannot_be_written_stops_the_run_at_its_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for path in (Path(directory) / "missing/report.json", Path(directory)):
+                options = argparse.Namespace(json=path, keep=False)
+                scenario = mock.Mock()
+                with (self.subTest(path), self.assertRaises(SystemExit) as ended,
+                      contextlib.redirect_stdout(io.StringIO()),
+                      contextlib.redirect_stderr(io.StringIO())):
+                    lib.execute("x/some.py", options, scenario)
+                self.assertIn(str(path), str(ended.exception))
+                scenario.assert_not_called()
+
 
 class Refusals(unittest.TestCase):
     @staticmethod
@@ -149,6 +161,31 @@ class Refusals(unittest.TestCase):
     def test_success_is_a_failed_check(self):
         with self.assertRaisesRegex(lib.CheckFailed, "not refused"):
             lib.refused(lambda: "done", "E0320")
+
+
+class Limits(unittest.TestCase):
+    """The limits notice the loss of the behaviour that they give as reason."""
+
+    def test_a_lost_worker_is_noticed_by_the_rule_of_the_task(self):
+        limit, _ = lib.LOST
+        self.assertGreater(limit, lib.LOST_AFTER)
+        # A fixed 20 s of silence, of which up to 5 s passed before the kill.
+        self.assertLess(limit, 15)
+
+    def test_the_tailnet_is_found_before_the_regular_round(self):
+        self.assertLess(script("tailnet").ROUND[0], 60 - 10)
+
+
+class PluginProjects(unittest.TestCase):
+    def test_a_built_plugin_needs_no_cargo_project(self):
+        source = lib.REPO / "examples/hash-it"
+        with tempfile.TemporaryDirectory() as directory:
+            built = Path(directory) / "plugin.wasm"
+            project, options = lib.plugin_project(source, built, Path(directory) / "scratch")
+            self.assertEqual(options, ["--wasm", built.resolve()])
+            self.assertEqual(project.name, "hash-it")
+            self.assertEqual(os.listdir(project), ["entangle.toml"])
+        self.assertEqual(lib.plugin_project(source, None, Path("unused")), (source, []))
 
 
 @unittest.skipUnless(sys.platform == "linux", "the scripts need Linux")
@@ -166,6 +203,32 @@ class Processes(unittest.TestCase):
         with lib.Sandbox() as sandbox, mock.patch.object(lib.Docker, "__call__") as call:
             lib.Docker(sandbox).image("img:1")
         call.assert_called_once_with("image", "inspect", "img:1")
+
+    def test_what_could_not_be_removed_is_named(self):
+        answers = {
+            "network": "Error response from daemon: network x not found",
+            "image": "Error response from daemon: conflict: unable to remove img:1, in use",
+            "netns": "Cannot remove namespace file \"/run/netns/x\": No such file or directory",
+            "rm": "Error response from daemon: No such container: x",
+            "timeout": "",
+        }
+
+        def fails(_sandbox, argv, **_):
+            what = next(word for word in answers if word in argv)
+            raise lib.CommandFailed(argv, "exit status 1", b"", answers[what].encode())
+        said = io.StringIO()
+        with (contextlib.redirect_stderr(said), mock.patch.object(lib.Sandbox, "run", fails),
+              lib.Sandbox() as sandbox):
+            docker = lib.Docker(sandbox)
+            for command in (("rm", "x"), ("network", "rm", "x"), ("image", "rm", "img:1"),
+                            ("timeout",)):
+                docker.remove_later(*command)
+            with self.assertRaises(lib.CommandFailed):
+                lib.Networks(sandbox).namespace("a")
+        said = said.getvalue()
+        self.assertEqual(said.count("clean-up failed"), 2, said)
+        self.assertIn("docker image rm img:1", said)
+        self.assertIn("docker timeout", said)
 
     def test_a_stop_signal_removes_what_the_run_created(self):
         for signum in (signal.SIGINT, signal.SIGTERM):
@@ -227,8 +290,54 @@ class Archives(unittest.TestCase):
                 with self.subTest(text), self.assertRaises(lib.CheckFailed):
                     check()
 
+    def test_nothing_of_an_archive_with_another_checksum_is_unpacked(self):
+        target = self.script.smoke.host_target()
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / f"entanglement-v0.1.0-{target}.tar.gz"
+            archive.write_bytes(b"content")
+            sidecar = archive.with_name(archive.name + ".sha256")
+            options = argparse.Namespace(archive=archive, build_from=None, plugin_binary=None)
+            for text in (f"{'0' * 64}  {archive.name}\n", None):
+                sidecar.write_text(text) if text else sidecar.unlink()
+                report = silent_report()
+                with (self.subTest(text), lib.Sandbox() as sandbox,
+                      mock.patch.object(self.script.smoke, "unpack") as unpack):
+                    self.script.scenario(sandbox, report, options)
+                    unpack.assert_not_called()
+                self.assertEqual([row[:2] for row in report.rows], [("checksums", "FAIL")])
+
+
+class DockerSocket(unittest.TestCase):
+    def test_the_directory_of_the_socket_is_the_real_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            real = Path(directory).resolve() / "run"
+            real.mkdir()
+            link = Path(directory) / "var-run"
+            link.symlink_to(real)
+            with mock.patch.dict(os.environ, DOCKER_HOST=f"unix://{link}/docker.sock"):
+                module = script("docker-plugin")
+                self.assertEqual(module.socket_path(), link / "docker.sock")
+                self.assertEqual(module.socket_directory(), real)
+
 
 class Scripts(unittest.TestCase):
+    def test_lan_looks_for_the_relay_beside_the_programs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def error(*args, **environ):
+                done = subprocess.run(
+                    [sys.executable, "-B", ACCEPTANCE / "lan.py", "--part", "relay", *args],
+                    capture_output=True, text=True, timeout=60, env={**os.environ, **environ},
+                )
+                self.assertEqual(done.returncode, 2, done.stderr)
+                return done.stderr
+            root = Path(directory).resolve()
+            self.assertIn(f"{root}/examples/relay is missing", error("--bin-dir", root))
+            self.assertIn(f"{root}/debug/examples/relay is missing",
+                          error(CARGO_TARGET_DIR=str(root)))
+            text = error("--bin-dir", root, "--relay", root / "other")
+            self.assertIn(f"{root}/other is missing", text)
+            self.assertIn("--relay", text)
+
     def test_every_script_explains_itself(self):
         for path in sorted(ACCEPTANCE.glob("*.py")):
             if path.name == "lib.py":

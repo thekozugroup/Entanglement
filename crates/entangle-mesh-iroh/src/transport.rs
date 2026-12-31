@@ -335,19 +335,14 @@ impl MeshIroh {
     /// address, not a reachable one, so printing `0.0.0.0:41641` hands the
     /// operator a string no other machine can dial. Each unspecified bind is
     /// replaced by this host's interface addresses (the one of the default
-    /// route first, then the tailnet one) plus loopback, on the same port.
-    /// Concrete binds pass through untouched.
+    /// route first, then the tailnet one) plus loopback, on the same port, at
+    /// most eight for all sockets together. Concrete binds pass through
+    /// untouched and come first.
     pub fn node_addrs(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for addr in self.local_addrs() {
-            for resolved in crate::interfaces::dialable(addr) {
-                let s = crate::format_node_addr(&self.public_key, resolved);
-                if !out.contains(&s) {
-                    out.push(s);
-                }
-            }
-        }
-        out
+        crate::interfaces::dialable(&self.local_addrs())
+            .into_iter()
+            .map(|addr| crate::format_node_addr(&self.public_key, addr))
+            .collect()
     }
 
     /// The relay this endpoint is connected to, once it has chosen one.

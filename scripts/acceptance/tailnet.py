@@ -22,16 +22,15 @@ HEADSCALE = "headscale/headscale:0.27.1"
 TAILSCALE = "tailscale/tailscale:v1.92.5"
 OUTAGE_SECONDS = 20
 
-# The limits. A busy machine and one connection attempt that began too early
-# (15 s) are part of each.
-SLACK = 45
 # docs/operations.md §10: a round of probes starts when a node comes online, and
-# is repeated after 10 s while a node does not answer.
-ROUND = (10 + SLACK, "the peer answers the next round of probes (10 s)")
+# is repeated after 10 s while a node does not answer. A regular round comes only
+# every 60 s, and this limit is below that.
+ROUND = (35, "15 s for a probe that began too early, 10 s until the next round of probes, 10 s "
+             "for a busy machine")
 # The states of the tailnet are polled every 5 s and must hold for two polls;
 # the state `active` has 30 s of grace.
-LOGIN = (30 + 10 + SLACK, "30 s until a new tailnet state counts, and a round of probes (10 s)")
-LOST = (45, "the task's own 25 s and 10 s for the request, if the connection does not break")
+LOGIN = (30 + ROUND[0], f"30 s until a new tailnet state counts, then {ROUND[0]} s as after a "
+                        "restart of a daemon")
 
 HEADSCALE_CONFIG = """\
 server_url: https://hs.test
@@ -272,7 +271,7 @@ def scenario(sandbox, report, bins):
         return recovery.after(f"restart of the {roles[node.name]}'s daemon", begin, *ROUND)
 
     def kill():
-        begin = kill_during_task(report, alice, plugins[0], bob, *LOST)
+        begin = kill_during_task(report, alice, plugins[0], bob)
         return recovery.after("SIGKILL of the worker during a task", begin, *ROUND)
 
     def restart_tailscaled(node):

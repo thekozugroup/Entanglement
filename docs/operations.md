@@ -4615,9 +4615,10 @@ daemon would use (§20), and prints which:
 
 The direct addresses are, in this order: the one this device uses towards the
 internet, its tailnet address, those of its other interfaces that are up, and
-`127.0.0.1` for a second home directory on the same device. At most eight are
-shown, and no link-local ones. Take one that is on a network the two devices
-share. A `tailscaled` with userspace networking has no interface: its address is
+`127.0.0.1` for a second home directory on the same device. In each of these
+steps the IPv6 addresses follow the IPv4 ones, with `[::1]` at the end. At most
+eight are shown for both families together, and no link-local ones. Take one
+that is on a network the two devices share. A `tailscaled` with userspace networking has no interface: its address is
 shown only with `mesh.tailscale` enabled, which also marks tailnet addresses with
 `(tailnet)`. `--bind <address>:<port>` listens on, and shows, one address only.
 `entangle diag pair` and `entangle diag mesh` list addresses by the same rule.

@@ -7,7 +7,6 @@ measured recovery times, and a report in JSON.
 """
 
 import argparse
-import contextlib
 import json
 import os
 from pathlib import Path
@@ -32,6 +31,7 @@ from smoke_harness import (  # noqa: E402
     Report,
     Sandbox,
     binaries,
+    cargo_target_dir,
     clean_env,
     expect,
 )
@@ -41,6 +41,15 @@ STREAM_LINES = REPO / "crates/entangle-scheduler/tests/fixtures/stream-lines.was
 STREAM_WORLD = "entangle:plugin@0.1.0/stream-plugin"
 # Every container, network and namespace of a run has a name with this prefix.
 PREFIX = "ent-acc"
+# What `docker` and `ip` say about an object that does not exist.
+ABSENT = r"No such (container|image|network|file or directory)|network \S+ not found"
+# The task of `kill_during_task`. A submitter takes a worker for lost after
+# four twelfths of the task's timeout without a frame (`worker_silence` in
+# crates/entangle-scheduler/src/remote.rs).
+KILLED_TASK_MS = 25000
+LOST_AFTER = 4 * KILLED_TASK_MS / 12 / 1000
+LOST = (13, f"{LOST_AFTER:.1f} s of silence from the worker, a third of the task's timeout, and "
+            "5 s for a busy machine")
 LOG_LINES = 25
 LOG_WIDTH = 400
 
@@ -194,6 +203,18 @@ def package(node, name, wasm, world=None):
     return out, plugin
 
 
+def plugin_project(source, plugin_binary, scratch):
+    """The project directory for `plugins build` or `install`, and the options
+    for it. For a built program that is a copy in `scratch` with the manifest
+    alone: beside a Cargo.toml the command would run cargo."""
+    if not plugin_binary:
+        return source, []
+    project = scratch / source.name
+    project.mkdir(parents=True)
+    shutil.copy(source / "entangle.toml", project)
+    return project, ["--wasm", plugin_binary.resolve()]
+
+
 def install_plugins(submitter, worker):
     """Load the plugins of the tests into running daemons: `stress` echoes its
     input or computes for `spin:<ms>`, `stream-lines` streams it line by line. The
@@ -330,17 +351,18 @@ def cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
-def kill_during_task(report, submitter, plugin, worker, limit, reason):
+def kill_during_task(report, submitter, plugin, worker):
     """Kill the worker's daemon while it computes for `submitter`, check that the
-    submitter gets an error within `limit`, and start the worker again. Returns
-    the moment of that start."""
+    submitter gets an error in time, and start the worker again. Returns the
+    moment of that start."""
+    limit, reason = LOST
     sandbox = submitter.sandbox
     answer = sandbox.dir / f"killed-{secrets.token_hex(4)}.log"
     before = cpu_seconds(worker.daemon.pid)
     with answer.open("wb") as out:
         running = sandbox.spawn(
             [submitter.entangle, "compute", "dispatch", plugin, "--input", "spin:20000",
-             "--timeout-ms", 25000, "--max-attempts", 1,
+             "--timeout-ms", KILLED_TASK_MS, "--max-attempts", 1,
              "--integrity", "trusted-executor", "--allow", worker.peer],
             env=submitter.env, cwd=submitter.home, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
         )
@@ -363,6 +385,15 @@ def kill_during_task(report, submitter, plugin, worker, limit, reason):
     return started
 
 
+def remove(command):
+    """Run a command that removes something. Nothing to remove is no error."""
+    try:
+        command()
+    except CommandFailed as error:
+        if not re.search(ABSENT, error.stderr):
+            raise
+
+
 class Docker:
     """Containers and networks that are removed when the sandbox is left."""
 
@@ -374,10 +405,7 @@ class Docker:
         return self.sandbox.run(["docker", *args], timeout=timeout)[0].decode()
 
     def remove_later(self, *args):
-        def remove():
-            with contextlib.suppress(CommandFailed):
-                self(*args)
-        self.sandbox.on_cleanup(remove)
+        self.sandbox.on_cleanup(lambda: remove(lambda: self(*args)))
 
     def image(self, name):
         """Pull an image unless it is there. An image that this run pulled is
@@ -426,11 +454,7 @@ class Networks:
     def namespace(self, role):
         """An empty network with its loopback interface up."""
         name = f"{self.run_id}-{role}"
-
-        def remove():
-            with contextlib.suppress(CommandFailed):
-                self.ip("netns", "del", name)
-        self.sandbox.on_cleanup(remove)
+        self.sandbox.on_cleanup(lambda: remove(lambda: self.ip("netns", "del", name)))
         self.ip("netns", "add", name)
         self.ip("link", "set", "lo", "up", namespace=name)
         return name
@@ -474,8 +498,8 @@ def arguments(description, bin_dir=True):
         description=description, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     if bin_dir:
-        parser.add_argument("--bin-dir", type=Path, default=REPO / "target/debug",
-                            help="directory with entangle and entangled (default: target/debug)")
+        parser.add_argument("--bin-dir", type=Path, default=cargo_target_dir() / "debug",
+                            help="directory with entangle and entangled (default: %(default)s)")
     parser.add_argument("--json", type=Path, metavar="FILE", help="also write the report here")
     parser.add_argument("--keep", action="store_true",
                         help="keep the temporary directory with the homes and logs")
@@ -485,6 +509,12 @@ def arguments(description, bin_dir=True):
 def execute(script, options, scenario):
     """Run `scenario(sandbox, report)`, show and write the report, and exit with
     0 if every check passed, 1 if not, 128 + the number of a stop signal."""
+    if options.json:
+        # Before the minutes of work whose result goes there.
+        try:
+            options.json.open("a").close()
+        except OSError as error:
+            raise SystemExit(f"cannot write the report {options.json}: {error.strerror}") from None
     report = AcceptanceReport(Path(script).stem)
     status = 0
     try:

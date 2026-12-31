@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """A release archive, from the download to a paired device.
 
-Checks the archive's checksums, member list and programs with the functions of
-scripts/release, unpacks it, and follows docs/tutorial.md in an empty home
-directory with the programs of the archive: identity, a plugin from
-examples/hash-it, tier enforcement, daemon, logs, trace, doctor, pairing.
+Checks the archive's checksums, and stops if they are wrong. Then it checks the
+member list and programs with the functions of scripts/release, unpacks it, and
+follows docs/tutorial.md in an empty home directory with the programs of the
+archive: identity, a plugin from examples/hash-it, tier enforcement, daemon,
+logs, trace, doctor, pairing.
 
 Give an archive with its .sha256 and .b3 files beside it, or --build-from with a
 directory of programs: then scripts/release/package.py makes the archive first
@@ -20,7 +21,8 @@ import subprocess
 import sys
 
 from lib import (
-    Node, REPO, arguments, clean_env, execute, expect, need, refused, wait_until,
+    Node, REPO, arguments, clean_env, execute, expect, need, plugin_project,
+    refused, wait_until,
 )
 from smoke_harness import pair
 
@@ -91,7 +93,9 @@ def scenario(sandbox, report, options):
             expect((root / Path(document).name).stat().st_size, f"{document} is empty")
         state["programs"] = [root / name for name in layout.BINARIES]
 
-    report.run("checksums", checksums)
+    # Nothing of an archive that is not the published one is unpacked or run.
+    if not report.run("checksums", checksums):
+        return
     if not report.run("members, CPU and libraries", unpack):
         return
     programs = state["programs"]
@@ -119,8 +123,9 @@ def scenario(sandbox, report, options):
         expect(fingerprint, f"no fingerprint in:\n{shown}")
 
     def plugin():
-        source = ["--wasm", options.plugin_binary.resolve()] if options.plugin_binary else []
-        shown = text(alice, "plugins", "build", REPO / "examples/hash-it", "--out", dist, *source,
+        project, source = plugin_project(REPO / "examples/hash-it", options.plugin_binary,
+                                         sandbox.dir / "project")
+        shown = text(alice, "plugins", "build", project, "--out", dist, *source,
                      timeout=BUILD_SECONDS)
         key = re.search(r"entangle keyring add ([0-9a-f]{64}) ", shown)
         expect(key, f"no publisher key in:\n{shown}")

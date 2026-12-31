@@ -1,62 +1,89 @@
-//! The addresses at which other hosts can reach a socket that is bound to the
+//! The addresses at which other hosts can reach sockets that are bound to the
 //! wildcard address.
 
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 
-/// Most addresses named for one socket. A host with many container bridges
-/// would otherwise fill the pairing screen.
+/// Most addresses named for one endpoint, whatever the number of its sockets. A
+/// host with many container bridges would otherwise fill the pairing screen.
 const MAX_ADDRESSES: usize = 8;
 
-/// The addresses another host may dial for a socket bound to `addr`.
+/// The addresses another host may dial for an endpoint with the sockets `bound`.
 ///
 /// `0.0.0.0` / `::` mean "listen on every interface"; nobody can dial them.
-/// They are replaced by, in this order: the address this host uses towards the
+/// They are replaced by, in this order: the addresses this host uses towards the
 /// internet, the tailnet addresses, the addresses of the other interfaces that
-/// are up, and loopback for another process on this host. A concrete address
-/// is returned unchanged.
+/// are up, and loopback for another process on this host. The order and the
+/// limit hold for all sockets together, and within each step the addresses
+/// follow the order of `bound`. A concrete address stays as it is and comes
+/// first.
 ///
 /// Link-local addresses are left out: IPv6 ones need an interface scope that an
 /// address string does not carry.
-pub(crate) fn dialable(addr: SocketAddr) -> Vec<SocketAddr> {
-    if !addr.ip().is_unspecified() {
-        return vec![addr];
-    }
-    let interfaces = if_addrs::get_if_addrs().unwrap_or_default();
-    let up = interfaces
+pub(crate) fn dialable(bound: &[SocketAddr]) -> Vec<SocketAddr> {
+    let wildcards = bound.iter().filter(|a| a.ip().is_unspecified());
+    let defaults: Vec<IpAddr> = wildcards
+        .filter_map(|a| default_source(a.is_ipv6()))
+        .collect();
+    let interfaces: Vec<IpAddr> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
         .iter()
         .filter(|i| i.is_oper_up())
-        .map(if_addrs::Interface::ip);
-    expand(addr, default_source(addr.is_ipv6()), up)
+        .map(if_addrs::Interface::ip)
+        .collect();
+    expand(bound, &defaults, &interfaces)
 }
 
-fn expand(
-    wildcard: SocketAddr,
-    default: Option<IpAddr>,
-    interfaces: impl Iterator<Item = IpAddr>,
-) -> Vec<SocketAddr> {
-    let mut others: Vec<IpAddr> = interfaces
-        .filter(|ip| ip.is_ipv6() == wildcard.is_ipv6() && reaches_other_hosts(ip))
-        .collect();
-    others.sort_by_key(|ip| !is_tailnet(ip));
+/// Where an address stands in the list.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Bound,
+    Default,
+    Tailnet,
+    Other,
+    Loopback,
+}
 
-    let mut out: Vec<IpAddr> = Vec::new();
-    for ip in default.into_iter().chain(others) {
-        if !out.contains(&ip) {
-            out.push(ip);
+fn expand(bound: &[SocketAddr], defaults: &[IpAddr], interfaces: &[IpAddr]) -> Vec<SocketAddr> {
+    let mut named: Vec<(Rank, SocketAddr)> = Vec::new();
+    for socket in bound {
+        if !socket.ip().is_unspecified() {
+            named.push((Rank::Bound, *socket));
+            continue;
+        }
+        let loopback = if socket.is_ipv6() {
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+        let others = interfaces.iter().filter(|ip| reaches_other_hosts(ip));
+        named.extend(
+            (defaults.iter().map(|ip| (Rank::Default, *ip)))
+                .chain(others.map(|ip| match is_tailnet(ip) {
+                    true => (Rank::Tailnet, *ip),
+                    false => (Rank::Other, *ip),
+                }))
+                .chain([(Rank::Loopback, loopback)])
+                .filter(|(_, ip)| ip.is_ipv6() == socket.is_ipv6())
+                .map(|(rank, ip)| (rank, SocketAddr::new(ip, socket.port()))),
+        );
+    }
+    // Stable: equal ranks keep the order of the sockets.
+    named.sort_by_key(|(rank, _)| *rank);
+
+    let (mut out, mut loopback) = (Vec::new(), Vec::new());
+    for (rank, addr) in named {
+        if out.contains(&addr) || loopback.contains(&addr) {
+            continue;
+        }
+        match rank {
+            Rank::Loopback => loopback.push(addr),
+            _ => out.push(addr),
         }
     }
-    out.truncate(MAX_ADDRESSES - 1);
-    let loopback = if wildcard.is_ipv6() {
-        IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
-    } else {
-        IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
-    };
-    if !out.contains(&loopback) {
-        out.push(loopback);
-    }
-    out.into_iter()
-        .map(|ip| SocketAddr::new(ip, wildcard.port()))
-        .collect()
+    // Loopback is named also on a host with many interfaces.
+    out.truncate(MAX_ADDRESSES.saturating_sub(loopback.len()));
+    out.extend(loopback);
+    out
 }
 
 fn reaches_other_hosts(ip: &IpAddr) -> bool {
@@ -99,15 +126,20 @@ fn default_source(want_v6: bool) -> Option<IpAddr> {
 mod tests {
     use super::*;
 
+    fn expanded_all(bound: &[&str], defaults: &[&str], interfaces: &[&str]) -> Vec<String> {
+        let ips = |list: &[&str]| -> Vec<IpAddr> {
+            let parsed = list.iter().map(|ip| ip.parse().unwrap());
+            parsed.collect()
+        };
+        let bound: Vec<SocketAddr> = bound.iter().map(|a| a.parse().unwrap()).collect();
+        expand(&bound, &ips(defaults), &ips(interfaces))
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
     fn expanded(wildcard: &str, default: Option<&str>, interfaces: &[&str]) -> Vec<String> {
-        expand(
-            wildcard.parse().unwrap(),
-            default.map(|ip| ip.parse().unwrap()),
-            interfaces.iter().map(|ip| ip.parse().unwrap()),
-        )
-        .iter()
-        .map(ToString::to_string)
-        .collect()
+        expanded_all(&[wildcard], default.as_slice(), interfaces)
     }
 
     #[test]
@@ -163,6 +195,38 @@ mod tests {
         assert_eq!(out.last().unwrap(), "127.0.0.1:7");
     }
 
+    /// The order and the limit hold for the endpoint, not for each family.
+    #[test]
+    fn sockets_of_both_families_share_the_order_and_the_limit() {
+        let bridges: Vec<String> = (0..9)
+            .flat_map(|n| [format!("172.18.{n}.1"), format!("fd00:{n}::1")])
+            .collect();
+        let mut interfaces: Vec<&str> = bridges.iter().map(String::as_str).collect();
+        interfaces.extend(["100.64.0.9", "fd7a:115c:a1e0::5", "127.0.0.1", "::1"]);
+        assert_eq!(
+            expanded_all(
+                &["0.0.0.0:7", "[::]:7"],
+                &["192.0.2.1", "2001:db8::5"],
+                &interfaces
+            ),
+            [
+                "192.0.2.1:7",
+                "[2001:db8::5]:7",
+                "100.64.0.9:7",
+                "[fd7a:115c:a1e0::5]:7",
+                "172.18.0.1:7",
+                "172.18.1.1:7",
+                "127.0.0.1:7",
+                "[::1]:7"
+            ]
+        );
+        // A concrete address beside a wildcard, and a port for each socket.
+        assert_eq!(
+            expanded_all(&["192.0.2.7:7", "[::]:8"], &["2001:db8::5"], &["10.0.0.4"]),
+            ["192.0.2.7:7", "[2001:db8::5]:8", "[::1]:8"]
+        );
+    }
+
     #[test]
     fn tailnet_ranges_end_where_tailscale_says() {
         let tailnet = |ip: &str| is_tailnet(&ip.parse().unwrap());
@@ -174,14 +238,14 @@ mod tests {
     #[test]
     fn a_concrete_bind_is_unchanged() {
         let a: SocketAddr = "192.168.1.5:41641".parse().unwrap();
-        assert_eq!(dialable(a), vec![a]);
+        assert_eq!(dialable(&[a]), [a]);
     }
 
     #[test]
     fn a_wildcard_bind_names_addresses_of_this_host() {
         for wildcard in ["0.0.0.0:41641", "[::]:41641"] {
             let wildcard: SocketAddr = wildcard.parse().unwrap();
-            let out = dialable(wildcard);
+            let out = dialable(&[wildcard]);
             assert!(out.last().unwrap().ip().is_loopback(), "{out:?}");
             for a in &out {
                 assert!(!a.ip().is_unspecified(), "nobody can dial {a}");

@@ -22,29 +22,56 @@ All need Python 3.11 or newer and nothing outside its standard library.
 cargo build -p entangle-cli -p entangle-bin
 cargo build -p entangle-mesh-iroh --example relay   # the relay server of lan.py
 sudo scripts/acceptance/lan.py
-sudo scripts/acceptance/tailnet.py
+sudo --preserve-env=DOCKER_HOST scripts/acceptance/tailnet.py
 scripts/acceptance/docker-plugin.py
 scripts/acceptance/release-archive.py --build-from target/debug
 scripts/acceptance/release-archive.py entanglement-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 `--bin-dir DIR` takes `entangle` and `entangled` from another directory than
-`target/debug`. `--json FILE` writes the checks, the measured times and the
+`debug` in the target directory of cargo (`CARGO_TARGET_DIR`, or `target`).
+`lan.py` looks for the relay server at `examples/relay` in the same directory;
+`--relay FILE` names another one. `--json FILE` writes the checks, the measured times and the
 facts found to a file. `--keep` leaves the temporary directory with the homes
 and logs of the nodes. `lan.py --part lan`, `--part nat` and `--part relay` run one part.
+`docker-plugin.py` and `release-archive.py` compile a plugin; with
+`--plugin-binary FILE` they sign a built one and need no cargo.
 The exit status is 0 if every check passed.
 
-The scripts use `DOCKER_HOST` if it is set. The Docker daemon must run on the
+The scripts use `DOCKER_HOST` if it is set. With its default settings `sudo`
+removes this variable and `CARGO_TARGET_DIR`, so name what you use in
+`--preserve-env`. The Docker daemon must run on the
 same machine: `tailnet.py` starts `entangled` in the network of a container, and
-the plugin speaks only to a Unix socket. The containers, networks and namespaces
-of a run have names that begin with `ent-acc-`. The script removes them at its
-end, also after an error or Ctrl-C, together with the images it pulled. After
-`kill -9` they stay; `docker ps --all --filter name=ent-acc-` and
-`ip netns list` show them.
+the plugin speaks only to a Unix socket.
+
+At its end, also after an error or Ctrl-C, a script stops its processes and
+removes what it created, and the images it pulled. It prints `clean-up failed`
+with the command for what it could not remove. An image stays, for example, if
+a second run still uses it.
+
+After `kill -9` everything stays. These commands show it; run them with the
+rights that the script had:
+
+```bash
+grep -lz '^HOME=/tmp/ent-acc-' /proc/[0-9]*/environ      # daemons, by process id
+pgrep -af examples/relay                                 # the relay server of lan.py
+docker ps --all --filter name=ent-acc-                   # containers of the scripts
+docker ps --all --filter label=dev.entanglement.plugin   # containers of the Docker plugin
+docker network ls --filter name=ent-acc-
+docker images                                            # busybox, headscale, tailscale
+ip netns list                                            # names with ent-acc-
+ls -d /tmp/ent-acc-*                                     # homes and logs
+```
+
+The label is on every container that the Docker plugin created on this machine,
+also on those of your own daemon. If `TMPDIR` is set, the directories are there
+and not in `/tmp`.
 
 `release-archive.py --build-from` makes the archive with
 `scripts/release/package.py` and accepts programs that need the glibc of this
-machine. A given archive must start on the glibc that releases promise.
+machine. A given archive must start on the glibc that releases promise. If its
+checksums are wrong or missing, the script ends before it unpacks the archive.
+The BLAKE3 file is checked only if `b3sum` is installed.
 
 ## Recovery times
 
@@ -71,6 +98,19 @@ announced tries the old one and changes to the new one when it is announced.
 The limit for this, 13 s, is below the 15 s after which an attempt to the old
 address ends.
 
+On a tailnet a daemon repeats its round of probes every 10 s, for about a minute
+after a change, while a node does not answer
+([operations.md §10](operations.md#10-meshtailscale-tailnet-transport)). The
+limit after a restart of a daemon and after the outage, 35 s, is below the 60 s
+of the regular round. Without these early rounds the recovery takes a time
+between 0 and 60 s, so a single run does not always notice their loss; the tests
+of `entangle-bin` do. The limit after a restart of `tailscaled` and after a
+login, 65 s, does not show it.
+
+After the SIGKILL the submitter must report the failed task within 13 s. It
+takes a worker for lost after a third of the task's timeout without a sign of
+life, here 8.3 s, or at once if the connection breaks.
+
 ## Devices behind NAT
 
 Entanglement does not traverse NAT without a relay. `lan.py` puts devices behind
@@ -78,11 +118,18 @@ routers with masquerading, sets `[scheduler] relay = false`, and finds:
 
 | From | To | Works |
 |------|----|-------|
-| Device behind NAT | Public address | Yes, and the public device can use the same connection for its own tasks |
+| Device behind NAT | Public address | Yes |
 | Public address | Device behind NAT | No |
-| Public address | Device behind NAT whose daemon has the public address in `[scheduler] peers` | Yes, while the router remembers the connection |
+| Public address, with the address and port of the other's router in `[scheduler] peers` | Device behind NAT whose daemon has the public address in `[scheduler] peers` | Yes, while the router remembers the connection and keeps the port |
 | Device behind NAT | Device behind another NAT | No |
 | Device behind NAT | Device behind another NAT with a forwarded UDP port | Yes |
+
+Each task needs a connection that the submitter opens. A public device that does
+not know the address of the router cannot send tasks to the device behind it,
+also not while that device uses it.
+
+The third line is an observation: the script prints what it finds, and does not
+fail if this stops working. The other lines are checks.
 
 A daemon contacts the peers in its address book every 60 s to measure the round
 trip. This opens its router for packets from their addresses and explains the
