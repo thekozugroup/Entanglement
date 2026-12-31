@@ -3556,8 +3556,9 @@ the direct addresses for `--peer`.
 
 **Both users decide.** After the code was checked, each device shows the
 other's name and its short and SHA-256 fingerprints and asks whether they match
-the other screen (`--yes` answers for you). Only two yes answers pair the
-devices:
+the other screen. Only two yes answers pair the devices. `--yes` answers for
+you; without it and without a terminal the command refuses at once, before it
+shows a code or connects.
 
 - If one user says no, the other device ends its question at once
   (`ENTANGLE-E0708`), and neither stores anything. The same holds if one
@@ -3629,7 +3630,12 @@ daemon would use (§20), and prints which:
   one its address with that relay, so that the two daemons reach each other
   later from any network (§20). The port in it is that of `[scheduler] bind` if
   that is fixed; if not, only the relay leads to the daemon.
+- While the daemon of this device runs, pairing uses direct addresses only, and
+  says so. A relay keeps one connection for the key of a device, so pairing
+  would take the daemon's place there. The daemon's own address with its relay
+  still reaches the other device. To pair over a relay, stop the daemon first.
 - If `config.toml` cannot be read, no relay is used, and a warning says so.
+- Pairing never asks the router to forward a port.
 
 **Failure modes** (spec §6.3), each with a stable code:
 
@@ -3646,6 +3652,9 @@ daemon would use (§20), and prints which:
   search of the tailnet — and why each failed. It says what to do if the
   network blocks UDP (install Tailscale on both devices), if no relay may be
   used, and that the code may have expired, and suggests `entangle diag pair`.
+
+The output holds the lines of `entangle` only. For the log lines of the network
+libraries set `RUST_LOG`, for example `RUST_LOG=warn`.
 
 Every attempt is recorded (`~/.entangle/pairing-attempts.json`, last 20, no
 codes or tokens) with its outcome: `paired`, `failed`, `not-confirmed` (this

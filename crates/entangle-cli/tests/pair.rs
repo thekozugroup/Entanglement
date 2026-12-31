@@ -45,6 +45,7 @@ struct Responder {
     code: String,
     node_addr: String,
     sha256: String,
+    banner: String,
     child: std::process::Child,
     stderr: BufReader<std::process::ChildStderr>,
 }
@@ -68,6 +69,7 @@ fn start_responder_with(
         .args(["--identity-file", identity.to_str().unwrap()])
         .args(extra)
         .env("HOME", home.path())
+        .env_remove("RUST_LOG")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -103,6 +105,7 @@ fn start_responder_with(
         code: code.expect("a code"),
         node_addr: node_addr.expect("a node address"),
         sha256: sha256.expect("a SHA-256 line"),
+        banner: transcript,
         child,
         stderr,
     }
@@ -431,63 +434,357 @@ fn pair_over_the_network_rejects_a_wrong_code() {
     );
 }
 
-/// One device has nobody to ask, which counts as a no. The other one, whose
-/// user agreed, is told, and neither writes anything.
+/// Let this device use a relay that does not exist, so that the endpoint has
+/// a relay transport and nothing leaves this machine.
+fn relay_config(home: &TempDir) {
+    let dir = home.path().join(".entangle");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        "[mesh]\ntransports = [\"iroh\"]\n[scheduler]\nrelay_urls = [\"http://127.0.0.1:9\"]\n",
+    )
+    .unwrap();
+}
+
+/// With default settings the commands show their own lines only: no log line
+/// of a library, on either device, also when an endpoint with a relay closes.
 #[test]
-fn a_rejected_pairing_stores_nothing_on_either_side() {
-    for host_rejects in [true, false] {
-        let (r_home, i_home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-        let (r_work, i_work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-        let r_peers = r_work.path().join("peers.toml");
-        let i_peers = i_work.path().join("peers.toml");
-        let yes = |agrees: bool| if agrees { &["--yes"][..] } else { &["--no-qr"] };
-        let responder = start_responder_with(
-            &r_home,
-            &r_peers,
-            &r_work.path().join("identity.key"),
-            yes(!host_rejects),
-        );
-        let out = entangle(&i_home)
-            .args(["pair", &responder.code, "--peer", &responder.node_addr])
-            .args(["--no-mdns", "--bind", "127.0.0.1:0"])
-            .args(["--display-name", "laptop"])
-            .args(yes(host_rejects))
-            .args(["--peers-file", i_peers.to_str().unwrap()])
+fn a_pairing_prints_no_log_line_of_a_library() {
+    let (r_home, i_home) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    relay_config(&r_home);
+    relay_config(&i_home);
+    let work = TempDir::new().unwrap();
+    let r_peers = work.path().join("r-peers.toml");
+    let responder = start_responder(&r_home, &r_peers, &work.path().join("r-identity.key"));
+    let out = entangle(&i_home)
+        .args(["pair", &responder.code, "--peer", &responder.node_addr])
+        .args(["--yes", "--no-mdns", "--bind", "127.0.0.1:0"])
+        .env_remove("RUST_LOG")
+        .timeout(Duration::from_secs(60))
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let banner = responder.banner.clone();
+    let (ok, tail) = responder.finish();
+    assert!(ok, "{tail}");
+    let shown = format!(
+        "{banner}{tail}{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Without a terminal a log line is a JSON object with a level.
+    let logged: Vec<&str> = shown.lines().filter(|l| l.contains("\"level\"")).collect();
+    assert!(logged.is_empty(), "{logged:#?}");
+}
+
+/// Without a terminal and without `--yes` nobody can agree. The command says
+/// so at once: before it connects, shows a code or writes a file.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_terminal_and_without_yes_nothing_is_sent() {
+    let (listener, address) = library_listener().await;
+    let code = listener.code().display_grouped();
+    let roles = [
+        vec!["pair"],
+        vec!["pair", &code, "--peer", &address],
+        vec!["pair", "--manual"],
+    ];
+    for role in roles {
+        let (home, work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let out = entangle(&home)
+            .args(&role)
+            .arg("--peers-file")
+            .arg(work.path().join("peers.toml"))
             .arg("--identity-file")
-            .arg(i_work.path().join("identity.key"))
-            .timeout(Duration::from_secs(60))
+            .arg(work.path().join("identity.key"))
+            .write_stdin("")
+            .timeout(Duration::from_secs(30))
             .assert()
             .failure()
             .get_output()
-            .stderr
             .clone();
-        let i_text = String::from_utf8_lossy(&out).into_owned();
-        let (ok, r_text) = responder.finish();
-        assert!(!ok, "{r_text}");
-        let (rejecting, told, name) = if host_rejects {
-            (&r_text, &i_text, "studio")
-        } else {
-            (&i_text, &r_text, "laptop")
-        };
-        assert!(rejecting.contains("no terminal to confirm"), "{rejecting}");
-        assert!(
-            told.contains(&format!(
-                "ENTANGLE-E0708: '{name}' rejected the pairing. Nothing was stored"
-            )),
-            "{told}"
-        );
-        for dir in [r_work.path(), i_work.path()] {
-            assert!(!dir.join("peers.toml").exists());
-            assert!(!dir.join("revoked-tokens.toml").exists());
-        }
-        let log = std::fs::read_to_string(
-            if host_rejects { &i_work } else { &r_work }
-                .path()
-                .join("pairing-attempts.json"),
-        )
-        .unwrap();
-        assert!(log.contains("\"rejected\""), "{log}");
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(text.contains("no terminal to confirm"), "{role:?}:\n{text}");
+        assert_eq!(text.lines().count(), 1, "nothing before it: {text}");
+        assert!(out.stdout.is_empty(), "{role:?}");
+        let written: Vec<_> = std::fs::read_dir(work.path()).unwrap().collect();
+        assert!(written.is_empty(), "{role:?}: {written:?}");
     }
+    // The other device did not hear of it: its code is still good.
+    assert_eq!(listener.session().ended(), None);
+    assert_eq!(listener.session().attempts(), 0);
+}
+
+/// A device that shows a code, driven by the test through the library.
+async fn library_listener() -> (entangle_pairing::PairingListener, String) {
+    let listener = entangle_pairing::PairingListener::start(
+        entangle_signing::IdentityKeyPair::generate(),
+        entangle_pairing::HostConfig::new("studio"),
+        "127.0.0.1:0".parse().unwrap(),
+        &entangle_pairing::PairingRelays::None,
+        false,
+    )
+    .await
+    .unwrap();
+    let address = listener.node_addrs().remove(0);
+    (listener, address)
+}
+
+/// A device that enters a code, driven by the test. The endpoint must live as
+/// long as the pairing.
+async fn library_dialer(
+    address: &str,
+    code: &str,
+) -> (entangle_pairing::PendingPairing, impl Drop) {
+    struct Keep<T>(#[allow(dead_code)] T);
+    impl<T> Drop for Keep<T> {
+        fn drop(&mut self) {}
+    }
+    let id = entangle_signing::IdentityKeyPair::generate();
+    let bind = "127.0.0.1:0".parse().unwrap();
+    let relays = entangle_pairing::PairingRelays::None;
+    let endpoint = entangle_pairing::start_pairing_transport(&id, bind, &relays)
+        .await
+        .unwrap();
+    let peer = entangle_pairing::parse_node_addr(address).unwrap();
+    let code = code.parse().unwrap();
+    let pairing = entangle_pairing::dial_and_pair(&endpoint, &peer, &id, "laptop", code)
+        .await
+        .unwrap();
+    (pairing, Keep(endpoint))
+}
+
+const CONFIRM: Duration = Duration::from_secs(60);
+
+/// The user of the other device says no. This one had agreed (`--yes`), is
+/// told, and writes nothing, whichever of the two showed the code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejection_by_the_other_device_stores_nothing() {
+    let no = || std::future::ready(false);
+    let check = |ok: bool, text: &str, name: &str, dir: &Path| {
+        let expected = format!("ENTANGLE-E0708: '{name}' rejected the pairing. Nothing was stored");
+        assert!(!ok && text.contains(&expected), "{text}");
+        assert!(!dir.join("peers.toml").exists());
+        assert!(!dir.join("revoked-tokens.toml").exists());
+        let log = std::fs::read_to_string(dir.join("pairing-attempts.json")).unwrap();
+        assert!(log.contains("\"rejected\""), "{log}");
+    };
+
+    let (home, work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let dir = work.path();
+    let responder = start_responder(&home, &dir.join("peers.toml"), &dir.join("identity.key"));
+    let (pairing, _endpoint) = library_dialer(&responder.node_addr, &responder.code).await;
+    let declined = pairing.confirm(no(), std::future::pending(), CONFIRM).await;
+    assert!(declined.is_err());
+    let (ok, text) = responder.finish();
+    check(ok, &text, "laptop", dir);
+
+    let (home, work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let dir = work.path().to_owned();
+    let (listener, address) = library_listener().await;
+    let code = listener.code().display_grouped();
+    let command = StdCommand::new(binary())
+        .args(["pair", &code, "--peer", &address, "--yes", "--no-mdns"])
+        .args(["--bind", "127.0.0.1:0"])
+        .arg("--peers-file")
+        .arg(dir.join("peers.toml"))
+        .arg("--identity-file")
+        .arg(dir.join("identity.key"))
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pairing = listener.wait().await.unwrap();
+    let declined = pairing.confirm(no(), std::future::pending(), CONFIRM).await;
+    assert!(declined.is_err());
+    let out = command.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    check(out.status.success(), &text, "studio", &dir);
+}
+
+/// A command at a terminal. `script` (from util-linux, part of every Debian
+/// and Ubuntu) provides it.
+#[cfg(target_os = "linux")]
+struct Terminal {
+    child: std::process::Child,
+    screen: std::process::ChildStdout,
+    text: String,
+}
+
+#[cfg(target_os = "linux")]
+impl Terminal {
+    fn entangle(home: &TempDir, args: &[&str]) -> Self {
+        let mut command = format!("'{}'", binary().display());
+        for arg in args {
+            command.push_str(&format!(" '{arg}'"));
+        }
+        let mut child = StdCommand::new("script")
+            .args(["-qec", &command, "/dev/null"])
+            .env("HOME", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("`script` from util-linux");
+        Self {
+            screen: child.stdout.take().unwrap(),
+            child,
+            text: String::new(),
+        }
+    }
+
+    fn read_until(&mut self, wanted: &str) {
+        use std::io::Read as _;
+        let mut buf = [0u8; 4096];
+        while !self.text.contains(wanted) {
+            let n = self.screen.read(&mut buf).unwrap();
+            assert!(n > 0, "ended before {wanted:?}:\n{}", self.text);
+            self.text.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    }
+
+    /// The word on the screen after `label`.
+    fn word_after(&self, label: &str) -> String {
+        let rest = self.text.split(label).nth(1).expect(label);
+        rest.split_whitespace().next().unwrap().to_owned()
+    }
+
+    fn type_line(&mut self, line: &str) {
+        use std::io::Write as _;
+        writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        // Closing the terminal ends the command in it.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// At a terminal the user is asked, and the answer decides.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_at_the_terminal_decides() {
+    for (answer, agreed) in [("n", false), ("y", true)] {
+        let (home, work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let peers = work.path().join("peers.toml");
+        let key = work.path().join("identity.key");
+        let mut terminal = Terminal::entangle(
+            &home,
+            &[
+                "pair",
+                "--no-mdns",
+                "--no-qr",
+                "--bind",
+                "127.0.0.1:0",
+                "--peers-file",
+                peers.to_str().unwrap(),
+                "--identity-file",
+                key.to_str().unwrap(),
+            ],
+        );
+        terminal.read_until("Relays:");
+        let code = terminal.word_after("Pairing code:");
+        let address = terminal.word_after("entangle pair --peer");
+        let (pairing, _endpoint) = library_dialer(&address, &code).await;
+        terminal.read_until("[y/N]");
+        terminal.type_line(answer);
+        let yes = std::future::ready(true);
+        let result = pairing.confirm(yes, std::future::pending(), CONFIRM).await;
+        assert_eq!(result.is_ok(), agreed, "{result:?}");
+        if !agreed {
+            terminal.read_until("ENTANGLE-E0887");
+            assert!(!peers.exists());
+        }
+    }
+}
+
+/// On the copy-paste channel the device that shows the code is asked before
+/// it writes the blob with its token.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_manual_initiator_asks_before_it_finalizes() {
+    let m = Manual::new();
+    let (req, fin) = (m.path("req.blob"), m.path("fin.blob"));
+    let mut terminal = Terminal::entangle(
+        &m.homes.0,
+        &[
+            "pair",
+            "--manual",
+            "--emit-request-file",
+            req.to_str().unwrap(),
+            "--emit-finalize-file",
+            fin.to_str().unwrap(),
+            "--peers-file",
+            m.peers("i").to_str().unwrap(),
+            "--identity-file",
+            m.path("i/identity.key").to_str().unwrap(),
+        ],
+    );
+    terminal.read_until("Waiting for ACCEPT blob");
+    let mut responder = m.responder(&terminal.word_after("Code:"));
+    wait_for_file(&m.path("acc.blob"));
+    let accept = std::fs::read_to_string(m.path("acc.blob")).unwrap();
+    terminal.type_line(accept.trim());
+    terminal.read_until("[y/N]");
+    assert!(!fin.exists(), "nothing is sent before the answer");
+    terminal.type_line("n");
+    terminal.read_until("ENTANGLE-E0887");
+    assert!(!fin.exists());
+    let _ = responder.kill();
+    let _ = responder.wait();
+    for side in ["i", "r"] {
+        assert!(!m.peers(side).exists());
+    }
+}
+
+/// While the daemon of this node runs, pairing connects to no relay, and says
+/// why. Without one it uses the relays of the settings.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_leaves_the_relay_to_a_running_daemon() {
+    let home = TempDir::new().unwrap();
+    relay_config(&home);
+    let dir = home.path().join(".entangle");
+    let relays = || {
+        let mut child = StdCommand::new(binary())
+            .args([
+                "pair",
+                "--yes",
+                "--no-mdns",
+                "--no-qr",
+                "--bind",
+                "127.0.0.1:0",
+            ])
+            .env("HOME", home.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("Relays:") {
+            line.clear();
+            assert!(stderr.read_line(&mut line).unwrap() > 0, "ended");
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        line
+    };
+    let line = relays();
+    assert!(line.contains("http://127.0.0.1:9"), "{line}");
+    let _daemon = entangle_bin::ownership::DaemonLock::for_socket(&dir.join("sock"))
+        .await
+        .unwrap();
+    let line = relays();
+    assert!(
+        line.contains("none") && line.contains("the daemon of this device runs"),
+        "{line}"
+    );
 }
 
 /// Ctrl-C while the other device's user has not answered: that device is told
@@ -495,23 +792,10 @@ fn a_rejected_pairing_stores_nothing_on_either_side() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_tells_the_other_device() {
-    use entangle_pairing::mesh::{
-        dial_and_pair, parse_node_addr, start_pairing_transport, PairingRelays,
-    };
     let (home, work) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let peers = work.path().join("peers.toml");
     let mut responder = start_responder(&home, &peers, &work.path().join("identity.key"));
-
-    let id = entangle_signing::IdentityKeyPair::generate();
-    let bind = "127.0.0.1:0".parse().unwrap();
-    let endpoint = start_pairing_transport(&id, bind, &PairingRelays::None)
-        .await
-        .unwrap();
-    let peer = parse_node_addr(&responder.node_addr).unwrap();
-    let code = responder.code.parse().unwrap();
-    let pairing = dial_and_pair(&endpoint, &peer, &id, "laptop", code)
-        .await
-        .unwrap();
+    let (pairing, _endpoint) = library_dialer(&responder.node_addr, &responder.code).await;
     let mut line = String::new();
     while !line.contains("Waiting for the other device to confirm") {
         line.clear();
@@ -546,7 +830,7 @@ fn a_damaged_trust_file_stops_pairing_before_the_code() {
             std::fs::write(work.path().join(file), "[[broken").unwrap();
             let ghost = format!("{}@127.0.0.1:9", "11".repeat(32));
             let out = entangle(&home)
-                .arg("pair")
+                .args(["pair", "--yes"])
                 .args(role)
                 .args(["--peer", &ghost, "--no-mdns", "--bind", "127.0.0.1:0"])
                 .arg("--peers-file")
@@ -711,27 +995,6 @@ fn pair_manual_round_trip_exchanges_capability_tokens() {
         &m.peers("r"),
         &m.path("r/identity.key"),
     );
-}
-
-/// Without `--yes` and without a terminal there is nobody to agree: no
-/// FINALIZE is written and nothing is stored.
-#[test]
-fn the_manual_initiator_asks_before_it_finalizes() {
-    let m = Manual::new();
-    let (mut initiator, i_err, code) = m.initiator(&[]);
-    let mut responder = m.responder(&code);
-    let r_err = BufReader::new(responder.stderr.take().unwrap());
-    m.carry("acc.blob", &mut initiator);
-    let (ok, text) = ended(&mut initiator, i_err);
-    assert!(!ok && text.contains("no terminal to confirm"), "{text}");
-    assert!(!m.path("fin.blob").exists());
-    // The other device gets no FINALIZE and stores nothing either.
-    let (ok, text) = ended(&mut responder, r_err);
-    assert!(!ok, "{text}");
-    for side in ["i", "r"] {
-        assert!(!m.peers(side).exists());
-    }
-    assert!(!m.path("grant.blob").exists());
 }
 
 /// FINALIZE went out with this device's token, and the GRANT never came.
@@ -1003,6 +1266,7 @@ fn print_code_shows_sha256_and_qr_then_expires_with_a_remedy() {
         .args([
             "pair",
             "--print-code",
+            "--yes",
             "--display-name",
             "studio",
             "--bind",
@@ -1233,7 +1497,7 @@ fn the_code_screen_prints_the_tailnet_address() {
     let work = TempDir::new().unwrap();
     tailnet_config(&home, &fake_tailscale(work.path()), true);
     let mut child = StdCommand::new(binary())
-        .args(["pair", "--no-mdns", "--no-qr", "--timeout", "60"])
+        .args(["pair", "--yes", "--no-mdns", "--no-qr", "--timeout", "60"])
         .args(["--bind", "0.0.0.0:0"])
         .env("HOME", home.path())
         .stdin(Stdio::null())
@@ -1267,7 +1531,7 @@ fn the_tailscale_cli_is_not_run_when_the_transport_is_off() {
         tailnet_config(&home, &cli, enabled);
         entangle(&home)
             .args(["pair", "--code", "123-456", "--peer", "studio"])
-            .args(["--no-mdns", "--discover-secs", "1"])
+            .args(["--yes", "--no-mdns", "--discover-secs", "1"])
             .timeout(Duration::from_secs(60))
             .assert()
             .failure()

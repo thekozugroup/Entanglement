@@ -408,6 +408,14 @@ pub async fn pair_from_wizard(label: &str) -> anyhow::Result<()> {
 }
 
 pub async fn run(args: PairArgs) -> anyhow::Result<()> {
+    // Before anything is shown, sent or written. The device that enters the
+    // code on the copy-paste channel agrees by entering it.
+    if args.role() != Role::ManualResponder && !args.yes && !io::stdin().is_terminal() {
+        bail!(
+            "no terminal to confirm the fingerprints on — run it on one, or with --yes if you \
+             have already compared them. Nothing was sent or stored"
+        );
+    }
     match args.role() {
         Role::ShowCode => run_responder(args).await,
         Role::EnterCode => run_initiator(args).await,
@@ -484,7 +492,7 @@ async fn run_responder(args: PairArgs) -> anyhow::Result<()> {
     let display_name = resolve_display_name(&args);
     let ttl = Duration::from_secs(args.timeout.clamp(10, 3600));
     let mdns = !args.no_mdns;
-    let network = PairNetwork::load();
+    let network = PairNetwork::load().await;
 
     let listener = PairingListener::start(
         kp.clone(),
@@ -867,7 +875,7 @@ fn unreachable(tried: &[Tried], why: &str, network: &PairNetwork) -> anyhow::Err
     if let Some(remedy) = network.relay_remedy() {
         msg.push_str(&format!(
             "Relays: {}. Devices on different networks without a tailnet usually need one: \
-             `{remedy}` on both\n",
+             {remedy}\n",
             network.describe_relays()
         ));
     }
@@ -881,7 +889,7 @@ async fn run_initiator(args: PairArgs) -> anyhow::Result<()> {
     let display_name = resolve_display_name(&args);
     let local_peer_id = PeerId::from_public_key_bytes(kp.public().as_bytes());
 
-    let network = PairNetwork::load();
+    let network = PairNetwork::load().await;
     let mut tried = Vec::new();
     let resolved = resolve_target(&args, &network, local_peer_id, &mut tried).await;
     let (mut target, target_name) = match resolved {
@@ -1046,19 +1054,11 @@ fn report_pairing(paired: &PairedPeer, local: ShortFingerprint, their_key: &[u8;
 
 /// Mutual TOFU means *both* sides confirm before storing anything (spec §6.3).
 ///
-/// Without a terminal there is nobody to ask, and silently storing the peer
-/// would turn the confirmation into a no-op — so that case is an error that
-/// names `--yes` rather than an implicit accept. A "no" is a fingerprint
-/// mismatch: a hard error that links to what it means.
+/// Without a terminal there is nobody to ask; [`run`] has refused that case.
+/// A "no" is a fingerprint mismatch: a hard error that links to what it means.
 async fn ask_user(args: &PairArgs) -> anyhow::Result<()> {
     if args.yes {
         return Ok(());
-    }
-    if !io::stdin().is_terminal() {
-        bail!(
-            "no terminal to confirm the fingerprints on — re-run with --yes if you have \
-             already compared them (nothing was stored)"
-        );
     }
     let (tx, answer) = tokio::sync::oneshot::channel();
     // Its own thread, not one of the runtime: it stays blocked in the read if

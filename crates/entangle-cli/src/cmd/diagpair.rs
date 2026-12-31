@@ -160,7 +160,7 @@ pub async fn build(mdns_secs: u64, no_mdns: bool, bind: Option<&str>) -> Result<
         }
     };
 
-    let network = PairNetwork::from_config(&cfg);
+    let network = PairNetwork::now(&cfg).await;
     let bind_raw = bind.unwrap_or(entangle_pairing::mesh::DEFAULT_PAIRING_BIND);
     let quic = match bind_raw.parse() {
         Err(e) => (
