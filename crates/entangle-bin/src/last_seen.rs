@@ -48,7 +48,7 @@ fn news(logged: &mut Option<String>, written: &Result<usize, PeerStoreError>) ->
     }
 }
 
-/// [`record`] what `router` knows, until the task is dropped.
+/// Store what `router` knows, once a minute, until the task is dropped.
 pub async fn run(router: Arc<TransportRouter>, store: PeerStore) {
     let mut tick = tokio::time::interval(EVERY);
     let mut logged = None;
