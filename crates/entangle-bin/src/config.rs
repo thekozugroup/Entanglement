@@ -1104,6 +1104,7 @@ pub fn kernel_config(cfg: &Config, config_dir: &std::path::Path) -> entangle_run
             staging_dir: Some(config_dir.join("native")),
             ..entangle_runtime::NativeConfig::default()
         },
+        revocation_grace: entangle_runtime::DEFAULT_REVOCATION_GRACE,
     }
 }
 

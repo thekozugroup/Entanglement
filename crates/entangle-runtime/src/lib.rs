@@ -49,9 +49,9 @@ pub use entangle_manifest::lifecycle::{Activation, Lifecycle};
 pub use errors::RuntimeError;
 pub use integrity::{check_trusted_executor, verify_deterministic, IntegrityError, ReplicaOutput};
 pub use kernel::{
-    CapabilityDiff, ConsentRequired, DisabledPlugins, ExpectedPackage, Kernel, KernelConfig,
-    LoadOptions, LoadOutcome, LoadedPluginInfo, MaxTierChange, MaxTierOutcome, MaxTierRefusal,
-    PluginSource, Precompiled, Replaced,
+    AppliedRevocations, CapabilityDiff, ConsentRequired, DisabledPlugins, ExpectedPackage, Kernel,
+    KernelConfig, LoadOptions, LoadOutcome, LoadedPluginInfo, MaxTierChange, MaxTierOutcome,
+    MaxTierRefusal, PluginSource, Precompiled, Replaced, DEFAULT_REVOCATION_GRACE,
 };
 pub use lifecycle::{LifecycleEvent, LifecyclePhase};
 pub use loader::PluginPackage;

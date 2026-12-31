@@ -537,6 +537,8 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-I0215` | **Info (audit).** Summary written after a ceiling lowering completes (§16). |
 | `ENTANGLE-I0216` | **Info (audit).** The operator cancelled a ceiling lowering; the previous ceiling stays (§16). |
 | `ENTANGLE-I0217` | **Info (audit).** `max_tier_allowed` was raised (spec §9.4.1: raising is an audited operation) (§16). |
+| `ENTANGLE-W0950` | **Warning (daemon log).** A plugin was unloaded because its publisher key was revoked; one line per plugin, with its id and the fingerprint of the key (§13). |
+| `ENTANGLE-I0951` | **Info (daemon log).** The revoked keys in force changed: the keys that were added and lifted, and the number of plugins unloaded (§13). |
 
 If you hit a code not listed above, the fastest way to find its exact meaning
 and the crate that owns it is:

@@ -1,9 +1,10 @@
 //! Where the runtime takes the trusted publisher keys from.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use entangle_signing::{Keyring, KeyringError, RevocationSet};
+use entangle_signing::{Keyring, KeyringError, RevocationError, RevocationSet};
 use parking_lot::RwLock;
 
 /// The publisher keyring behind [`crate::Kernel`] and
@@ -60,6 +61,40 @@ impl KeyringSource {
                     );
                 }),
         }
+    }
+
+    /// Every revocation record in the file. For a source in memory: only the
+    /// keys that were applied to its keyring ([`Keyring::apply_revocations`]).
+    pub(crate) fn revocations(&self) -> Result<Revocations, RevocationError> {
+        match &self.0 {
+            Source::Memory(keyring) => Ok(Revocations {
+                revoked: keyring.read().revoked_keys().clone(),
+                records: None,
+            }),
+            Source::File { revocations, .. } => {
+                let set = RevocationSet::load(revocations)?;
+                Ok(Revocations {
+                    revoked: set.revoked_keys(),
+                    records: Some(set),
+                })
+            }
+        }
+    }
+}
+
+/// What a [`KeyringSource`] says about revoked keys.
+pub(crate) struct Revocations {
+    /// Fingerprints of the revoked keys.
+    pub(crate) revoked: BTreeSet<[u8; 16]>,
+    /// All records, active and lifted, if the source is a file.
+    records: Option<RevocationSet>,
+}
+
+impl Revocations {
+    /// Whether nothing explains why `key`, revoked before, is not any more:
+    /// a lift keeps the record, so the file was deleted or edited by hand.
+    pub(crate) fn lost(&self, key: &[u8; 16]) -> bool {
+        self.records.as_ref().is_some_and(|set| !set.is_known(key))
     }
 }
 
