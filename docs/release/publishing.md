@@ -53,8 +53,6 @@ The run
 
 - stops if the newest rotation note is older than 35 days or lists fewer than two
   holders for a role,
-- shows a warning (it does not stop) when a role has fewer than two active
-  holders (`cargo xtask bus-factor`),
 - builds every target twice, on two machines of the platform itself, and stops
   if the two archives differ,
 - stops if a Linux program needs a glibc above 2.35, or a library other than

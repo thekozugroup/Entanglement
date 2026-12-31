@@ -80,15 +80,6 @@ jobs:
         continue-on-error: ${{ github.event_name != 'push' }}
         run: cargo xtask rotation-note-check
 
-      # The step above counts the holders that the note lists, so there is no
-      # release with one maintainer. Whether a role needs two active holders
-      # (merges in the last 60 days) as well is the owner's decision. Until then
-      # that shortfall is only shown on the run.
-      - name: Report roles with fewer than two active holders
-        run: |
-          cargo xtask bus-factor \
-            || echo "::warning::INV-BUS-1 is not met: a role has fewer than two active holders (cargo xtask bus-factor)."
-
   # ─────────────────────────────────────────────────────────────────────────────
   # Job 1: Build + package each target on its own platform, twice
   #

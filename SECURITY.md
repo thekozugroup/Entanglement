@@ -58,8 +58,8 @@ The full threat model is in `docs/architecture.md` §11. Operator details are in
   publisher key in the operator's keyring. With `[trust] require_cosign = true`
   (default `false`) it also needs a cosign signature by the configured identity
   and OIDC issuer, at install, verify and every load
-  (`docs/operations.md` §21). Without that setting Sigstore is not checked for
-  plugins. A registry or mirror is not a trust root.
+  (`docs/operations.md` §21). Without that setting no Sigstore signature is
+  required. A registry or mirror is not a trust root.
 - **Release archives.** `entangle release verify` requires both an Ed25519
   signature by a key in the separate release keyring and a cosign bundle from
   the release workflow of this repository for the expected tag. No release key
