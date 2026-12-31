@@ -10,6 +10,10 @@
 //! place. That needs a descriptor opened for appending (launchd and `brew
 //! services` open it so). A line written between the end of the copy and the
 //! truncation is lost.
+//!
+//! When the disk is too full for the compressed copy, the file is cut to its
+//! last [`KEEP_TAIL_BYTES`] instead, and the rest is lost. Leaving it would
+//! keep the disk full until somebody deletes the log by hand.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -21,6 +25,8 @@ pub const LOG_FILE_ENV: &str = "ENTANGLED_LOG_FILE";
 pub const LAUNCHD_LOG: &str = "Library/Logs/entangled.log";
 /// Archives kept per log file.
 pub const KEEP_ARCHIVES: usize = 5;
+/// What stays of the log file when there is no space for an archive.
+pub const KEEP_TAIL_BYTES: u64 = 1024 * 1024;
 
 /// The files that may be the daemon's log: `$ENTANGLED_LOG_FILE` and the
 /// launchd plist's path.
@@ -70,7 +76,7 @@ mod unix {
     use flate2::Compression;
     use rustix::fs::{fcntl_getfl, fstat, OFlags};
     use std::fs::{File, OpenOptions};
-    use std::io;
+    use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
     use std::os::fd::BorrowedFd;
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     use std::path::{Path, PathBuf};
@@ -81,12 +87,25 @@ mod unix {
     /// `keep` archives. Returns the archive written.
     ///
     /// `Ok(None)` when there is nothing to do, including when `log` is not
-    /// one of `outputs`. An error leaves `log` as it was.
+    /// one of `outputs`, and when the disk was too full for the archive and
+    /// `log` was cut to its last [`super::KEEP_TAIL_BYTES`] instead
+    /// (`ENTANGLE-E0929`). An error leaves `log` as it was.
     pub fn rotate(
         log: &Path,
         threshold: u64,
         keep: usize,
         outputs: &[BorrowedFd<'_>],
+    ) -> io::Result<Option<PathBuf>> {
+        rotate_with(log, threshold, keep, outputs, compress)
+    }
+
+    /// [`rotate`] with `archive_to` writing the archive.
+    pub(super) fn rotate_with(
+        log: &Path,
+        threshold: u64,
+        keep: usize,
+        outputs: &[BorrowedFd<'_>],
+        archive_to: impl Fn(&mut File, &Path) -> io::Result<()>,
     ) -> io::Result<Option<PathBuf>> {
         match std::fs::symlink_metadata(log) {
             Ok(m) if m.is_file() && m.len() >= threshold => {}
@@ -126,16 +145,47 @@ mod unix {
         let mut name = log.file_name().unwrap_or_default().to_os_string();
         name.push(format!(".{millis}.gz"));
         let archive = log.with_file_name(name);
-        if let Err(e) = compress(&mut source, &archive) {
-            let _ = std::fs::remove_file(&archive);
-            return Err(e);
+        if let Err(e) = archive_to(&mut source, &archive) {
+            // Not a file that was there before.
+            if e.kind() != io::ErrorKind::AlreadyExists {
+                let _ = std::fs::remove_file(&archive);
+            }
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            ) {
+                return Err(e);
+            }
+            let lost = keep_tail(&mut source, log, super::KEEP_TAIL_BYTES)?;
+            tracing::error!(
+                code = "ENTANGLE-E0929",
+                log = %log.display(),
+                lost_bytes = lost,
+                "ENTANGLE-E0929: no space left to archive the log file; its older part was deleted"
+            );
+            return Ok(None);
         }
         source.set_len(0)?;
         prune(log, keep)?;
         Ok(Some(archive))
     }
 
-    fn compress(source: &mut File, archive: &Path) -> io::Result<()> {
+    /// Cut `source`, the open file `log`, to its last `keep` bytes and return
+    /// how many were deleted. Needs no disk space beyond what it frees.
+    fn keep_tail(source: &mut File, log: &Path, keep: u64) -> io::Result<u64> {
+        let lost = source.metadata()?.len().saturating_sub(keep);
+        source.seek(SeekFrom::Start(lost))?;
+        let mut tail = Vec::new();
+        source.take(keep).read_to_end(&mut tail)?;
+        // Appending, like the daemon's own output, so that neither overwrites
+        // the other.
+        let mut append = OpenOptions::new().append(true).open(log)?;
+        source.set_len(0)?;
+        append.write_all(&tail)?;
+        Ok(lost)
+    }
+
+    pub(super) fn compress(source: &mut File, archive: &Path) -> io::Result<()> {
         let out = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -210,6 +260,10 @@ mod tests {
 
         let archive = rotate(&log, 4, 5, &[writer.as_fd()]).unwrap().unwrap();
         assert_eq!(gunzip(&archive), b"before rotation\n");
+        // Private, whatever the umask: a log can name peers and tasks.
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&archive).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         writer.write_all(b"after\n").unwrap();
         // Truncated in place: the same open descriptor writes from the start.
         assert_eq!(std::fs::read(&log).unwrap(), b"after\n");
@@ -246,6 +300,51 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert_eq!(rotate(&link, 1, 5, &[writer.as_fd()]).unwrap(), None);
         assert_eq!(std::fs::read(&real).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn an_archive_never_replaces_or_follows_what_is_at_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("entangled.log");
+        std::fs::write(&log, b"log").unwrap();
+        let victim = tmp.path().join("victim");
+        std::fs::write(&victim, b"kept").unwrap();
+        let (link, dangling) = (tmp.path().join("1.gz"), tmp.path().join("2.gz"));
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("missing"), &dangling).unwrap();
+        for planted in [&victim, &link, &dangling] {
+            let mut source = std::fs::File::open(&log).unwrap();
+            let err = unix::compress(&mut source, planted).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"kept");
+        assert!(!tmp.path().join("missing").exists());
+    }
+
+    #[test]
+    fn a_full_disk_costs_the_older_part_of_the_log_and_not_the_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("entangled.log");
+        let mut writer = appending(&log);
+        let tail = vec![b'n'; usize::try_from(KEEP_TAIL_BYTES).unwrap()];
+        writer.write_all(b"older part").unwrap();
+        writer.write_all(&tail).unwrap();
+        let rotate = |kind: std::io::ErrorKind| {
+            unix::rotate_with(&log, 1, 5, &[writer.as_fd()], |_, archive| {
+                std::fs::write(archive, b"half an archive")?;
+                Err(kind.into())
+            })
+        };
+
+        // Any other failure leaves the log alone.
+        rotate(std::io::ErrorKind::PermissionDenied).unwrap_err();
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), KEEP_TAIL_BYTES + 10);
+
+        assert_eq!(rotate(std::io::ErrorKind::StorageFull).unwrap(), None);
+        assert!(std::fs::read(&log).unwrap() == tail, "the newest part");
+        assert!(archives(tmp.path()).is_empty());
+        writer.write_all(b"after").unwrap();
+        assert!(std::fs::read(&log).unwrap().ends_with(b"nafter"));
     }
 
     #[test]
