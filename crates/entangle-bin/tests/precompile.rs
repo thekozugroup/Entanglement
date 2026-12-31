@@ -191,6 +191,8 @@ async fn the_keyring_on_disk_decides_and_an_unreadable_one_trusts_nobody() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_keyring_replaced_during_a_step_makes_every_package_worth_another_look() {
     use std::os::unix::fs::PermissionsExt as _;
+    // Carries a certificate, without which the program is not asked.
+    const BUNDLE: &str = r#"{"cert":"LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCkFBQUEKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="}"#;
 
     let mut home = Home::new();
     home.install("alpha");
@@ -204,7 +206,7 @@ async fn a_keyring_replaced_during_a_step_makes_every_package_worth_another_look
     both.save(&home.path("both.toml")).unwrap();
     for name in ["alpha", "beta"] {
         let bundle = home.path("plugins").join(name);
-        std::fs::write(bundle.join("plugin.wasm.sig.sigstore"), "accepted").unwrap();
+        std::fs::write(bundle.join("plugin.wasm.sig.sigstore"), BUNDLE).unwrap();
     }
     // The stand-in for cosign accepts everything. Its first run, for `alpha`,
     // replaces the keyring and waits until the file's times have settled.
