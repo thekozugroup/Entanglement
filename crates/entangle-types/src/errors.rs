@@ -24,7 +24,7 @@
 //! | E0507       | Host artifact checks: runtime-kind sniffing (see `entangle-host`) |
 //! | E0508–E0519 | Host: realising capability grants in a wasm instance (storage root, scope directories, unsafe paths; E0508–E0510 in use, and E0511 for an invocation stopped because a network grant was withdrawn while it ran; see `entangle-host`) |
 //! | E0560–E0579 | `entangle image`: files, plugin choice, RAW converter, tiles (`entangle-cli/src/cmd/image/error.rs`) |
-//! | E0580–E0599 | Local inference server: `[runtime.inference]` settings, refused requests, unusable responses (`entangle_inference::InferenceError`; E0580–E0593 in use) |
+//! | E0580–E0599 | Local inference server: `[runtime.inference]` settings, refused requests, unusable responses (`entangle_inference::InferenceError`; E0580–E0594 in use) |
 //! | E0600–E0602 | Agent host: adapters (see `entangle-agent-host`) |
 //! | E0603–E0609 | Local RPC: the response envelope (`entangle_rpc::RpcError`), request limits and parameter checks (`entangle-bin`) |
 //! | E0610–E0629 | Agent host: adapters, MCP gateway (see `entangle-agent-host`) |

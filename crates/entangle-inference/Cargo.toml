@@ -24,7 +24,10 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
-# Captures the log output in `tests/adapter.rs`.
+# Captures the log output in `tests/logging.rs`.
 tracing-subscriber = { workspace = true }
