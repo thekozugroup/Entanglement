@@ -107,6 +107,9 @@ impl Supervisor {
             });
         }
         let header = frame::header(input.len()).map_err(SupervisorError::Io)?;
+        let bwrap = crate::probe::BWRAP_PATHS
+            .iter()
+            .any(|path| cmd.get_program() == *path);
 
         let mut cmd = tokio::process::Command::from(cmd);
         cmd.stdin(Stdio::piped())
@@ -200,7 +203,7 @@ impl Supervisor {
                 // its group tell, so there is nothing to wait for without one.
                 let broken = cgroup.is_some()
                     && matches!(e, SupervisorError::Protocol(_) | SupervisorError::Io(_));
-                let killed = broken && self.exits_killed(&mut child, deadline).await;
+                let killed = broken && self.exits_killed(&mut child, bwrap, deadline).await;
                 end(pid, cgroup.as_ref());
                 let _ = child.kill().await;
                 group.armed = false;
@@ -212,7 +215,8 @@ impl Supervisor {
                 Err(limit.unwrap_or(e))
             }
             Ok(Exchange::Response(payload)) => {
-                self.reap(&mut child, pid, cgroup.as_ref(), deadline).await;
+                self.reap(&mut child, bwrap, pid, cgroup.as_ref(), deadline)
+                    .await;
                 // The leader is gone and its group killed, so stderr reaches
                 // EOF at once: let the forwarder finish, so what the plugin
                 // printed is in the log (and `entangle logs`) by the time the
@@ -227,7 +231,9 @@ impl Supervisor {
                 }
             }
             Ok(Exchange::NoResponse) => {
-                let (status, killed) = self.reap(&mut child, pid, cgroup.as_ref(), deadline).await;
+                let (status, killed) = self
+                    .reap(&mut child, bwrap, pid, cgroup.as_ref(), deadline)
+                    .await;
                 group.armed = false;
                 let limit = limit_reached(cgroup.as_ref(), killed);
                 if let Some(task) = stderr_task {
@@ -263,10 +269,15 @@ impl Supervisor {
 
     /// Wait (bounded) for the child to exit by itself. Whether somebody else
     /// ended it with `SIGKILL`.
-    async fn exits_killed(&self, child: &mut Child, deadline: tokio::time::Instant) -> bool {
+    async fn exits_killed(
+        &self,
+        child: &mut Child,
+        bwrap: bool,
+        deadline: tokio::time::Instant,
+    ) -> bool {
         tokio::time::timeout_at(self.grace_end(deadline), child.wait())
             .await
-            .is_ok_and(|r| r.is_ok_and(by_sigkill))
+            .is_ok_and(|r| r.is_ok_and(|status| by_sigkill(end_of_plugin(status, bwrap))))
     }
 
     /// Wait (bounded) for the child to exit, then kill its process group and
@@ -275,6 +286,7 @@ impl Supervisor {
     async fn reap(
         &self,
         child: &mut Child,
+        bwrap: bool,
         pid: Option<u32>,
         cgroup: Option<&InvocationGroup>,
         deadline: tokio::time::Instant,
@@ -285,6 +297,7 @@ impl Supervisor {
                 // (The group id cannot be reused until every member is gone,
                 // and the window is two consecutive syscalls.)
                 end(pid, cgroup);
+                let status = end_of_plugin(status, bwrap);
                 (status.to_string(), by_sigkill(status))
             }
             Ok(Err(e)) => {
@@ -422,6 +435,19 @@ impl Drop for GroupKill {
             kill_group(self.pid);
         }
     }
+}
+
+/// How the plugin ended, from the status of the process that was started.
+/// `bwrap` exits with 128 + n when signal n ended the plugin. A plugin can also
+/// exit with such a number itself, so this is for messages and for
+/// [`limit_reached`], which looks at the group as well.
+fn end_of_plugin(status: std::process::ExitStatus, bwrap: bool) -> std::process::ExitStatus {
+    #[cfg(unix)]
+    if let Some(code @ 129..=192) = status.code().filter(|_| bwrap) {
+        return std::os::unix::process::ExitStatusExt::from_raw(code - 128);
+    }
+    let _ = bwrap;
+    status
 }
 
 fn by_sigkill(status: std::process::ExitStatus) -> bool {
@@ -589,6 +615,25 @@ mod tests {
         // SAFETY: cleanup of the test's own descendant, if it survived.
         unsafe { libc::kill(pid, libc::SIGKILL) };
         assert!(!survived, "a descendant outlived the cancelled invocation");
+    }
+
+    /// The status of `bwrap` tells the signal that ended the plugin. Without
+    /// `bwrap` the same number is an ordinary exit status.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_status_of_bwrap_tells_the_signal() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let exit = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        assert!(by_sigkill(end_of_plugin(exit(137), true)));
+        assert!(!by_sigkill(end_of_plugin(exit(137), false)));
+        let text = |code| end_of_plugin(exit(code), true).to_string();
+        assert!(text(137).contains("SIGKILL"), "{}", text(137));
+        assert!(text(153).contains("SIGXFSZ"), "{}", text(153));
+        for code in [0, 1, 128, 193, 255] {
+            assert_eq!(end_of_plugin(exit(code), true), exit(code));
+        }
+        let killed = std::process::ExitStatus::from_raw(libc::SIGKILL);
+        assert!(by_sigkill(end_of_plugin(killed, true)));
     }
 
     #[tokio::test]
