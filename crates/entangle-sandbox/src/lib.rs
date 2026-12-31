@@ -16,9 +16,13 @@
 //!    deadline (killing the process group), an output cap, and logging the
 //!    child's stderr through `tracing`.
 //!
-//! 5. [`egress`] is the proxy through which a child reaches the network
+//! 5. [`cgroup`] makes a group of control group v2 for each invocation, where
+//!    systemd delegated one to this service. It limits the processes, the
+//!    memory and the CPU time of all processes of the invocation together, and
+//!    ends all of them.
+//! 6. [`egress`] is the proxy through which a child reaches the network
 //!    destinations it was granted. It runs outside the sandbox.
-//! 6. [`agent`] is the separate profile `entangle agent run` engages on an
+//! 7. [`agent`] is the separate profile `entangle agent run` engages on an
 //!    agent subprocess (spec §8.2): the same Landlock, capability and
 //!    seccomp primitives, but an interactive program keeps its environment,
 //!    terminal and process group. Nothing below about native
@@ -120,11 +124,12 @@
 //!   survive the timeout kill (they stay sandboxed). With seccomp `setsid`
 //!   and `setpgid` are refused. The child dies with the thread that spawned
 //!   it (`PR_SET_PDEATHSIG`), but its own descendants are only reached
-//!   through the group kill. PID namespaces or cgroups would close this;
-//!   neither is used yet.
-//! - No cgroup memory/CPU accounting: the limits on memory and CPU time are
-//!   for each process, not for all processes of a plugin together. The number
-//!   of processes is limited only with [`Plan::nproc`], never for root.
+//!   through the group kill. A group of [`cgroup`] reaches all of them.
+//! - Without a group the limits on memory and CPU time are for each process,
+//!   not for all processes of a plugin together, and the number of processes is
+//!   limited only with [`Plan::nproc`], never for root.
+//! - Without a filesystem sandbox a child of the user that owns the groups can
+//!   lift the limits of its own.
 //! - `RLIMIT_FSIZE` limits each file, not their sum: a plugin can still fill
 //!   its writable scopes with many files.
 

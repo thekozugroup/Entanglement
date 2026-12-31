@@ -40,6 +40,8 @@ use entangle_types::tier::Tier;
 /// tracks it in the same commit. The [`source_of_truth`] tests below verify
 /// this mirror against the real CLI source file on every run.
 mod cli_mirror {
+    /// The CLI uses the daemon's own type.
+    use entangle_bin::native_limits::NativeSection;
     use serde::{Deserialize, Serialize};
 
     /// Mirrors `entangle_cli::config::Config`.
@@ -57,6 +59,8 @@ mod cli_mirror {
         pub plugins: PluginsConfig,
         #[serde(default, skip_serializing_if = "AgentConfig::is_default")]
         pub agent: AgentConfig,
+        #[serde(default, skip_serializing_if = "NativeSection::is_default")]
+        pub native: NativeSection,
     }
 
     /// Mirrors `entangle_cli::config::NodeConfig`.
@@ -229,6 +233,19 @@ fn daemon_parses_the_agent_section_the_cli_writes() {
 }
 
 #[test]
+fn daemon_parses_the_native_section_the_cli_writes() {
+    let native = entangle_bin::native_limits::NativeSection {
+        max_processes: 64,
+        ..Default::default()
+    };
+    let daemon = daemon_parses_cli_output(&cli_mirror::Config {
+        native: native.clone(),
+        ..Default::default()
+    });
+    assert_eq!(daemon.native, native);
+}
+
+#[test]
 fn daemon_parses_the_node_label_the_cli_writes() {
     let cli_cfg = cli_mirror::Config {
         node: cli_mirror::NodeConfig {
@@ -385,7 +402,8 @@ mod source_of_truth {
                 "security: SecurityConfig",
                 "wrappers: WrappersConfig",
                 "plugins: PluginsConfig",
-                "agent: AgentConfig"
+                "agent: AgentConfig",
+                "native: NativeSection"
             ],
             "entangle-cli's top-level Config changed"
         );

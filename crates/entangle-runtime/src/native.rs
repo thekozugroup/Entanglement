@@ -42,15 +42,16 @@
 //! for bundled assets), `ENTANGLE_PLUGIN_ID`, `ENTANGLE_PROTOCOL=frame-v1`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use entangle_broker::GrantedCapability;
 use entangle_host::storage::{create_private_dir, resolve_trusted};
 use entangle_sandbox::egress::{EgressHost, EgressOptions};
 use entangle_sandbox::{
-    EgressScope, InvokeLimits, Network, NetworkIsolation, Plan, Policy, ResourceLimits,
-    SandboxError, SandboxProfile, Supervisor, SupervisorError,
+    CgroupState, EgressScope, GroupLimits, InvokeLimits, Mechanism, Network, NetworkIsolation,
+    Plan, Policy, ResourceLimits, SandboxError, SandboxProfile, Supervisor, SupervisorError,
 };
 use entangle_types::capability::{
     is_valid_share_name, CapabilityKind, ShareMode, StorageMode, StorageScope,
@@ -76,6 +77,12 @@ pub struct NativeConfig {
     pub max_processes: Option<u64>,
     /// Size of each file that a plugin writes (`RLIMIT_FSIZE`).
     pub max_file_bytes: Option<u64>,
+    /// Whether each invocation gets a control group of its own, which limits
+    /// all its processes together. [`CgroupState::Off`] by default: only the
+    /// daemon, and a session that asks for it, look for one.
+    pub groups: CgroupState,
+    /// Set once the limits of this kernel were logged.
+    pub limits_logged: Arc<AtomicBool>,
     /// Largest request accepted.
     pub max_input_bytes: usize,
     /// Largest response accepted; larger ones kill the plugin.
@@ -93,6 +100,8 @@ impl Default for NativeConfig {
             memory_limit_bytes: limits.address_space_bytes,
             max_processes: limits.max_processes,
             max_file_bytes: limits.max_file_bytes,
+            groups: CgroupState::Off,
+            limits_logged: Arc::default(),
             max_input_bytes: inv.max_input_bytes,
             max_output_bytes: inv.max_output_bytes,
         }
@@ -511,6 +520,72 @@ fn gpu_device_nodes() -> Vec<PathBuf> {
     v
 }
 
+/// What `limits` mean for a plugin with `plan`, for the log. Nothing in it
+/// differs between two plugins with the same plan and limits.
+///
+/// `true` when a group limits processes and memory, or nobody asked for one
+/// and the processes are limited all the same.
+fn describe_limits(limits: &ResourceLimits, plan: &Plan, groups: &CgroupState) -> (bool, String) {
+    let on = groups.parent().map(|p| p.controllers()).unwrap_or_default();
+    let mib = |bytes: Option<u64>| match bytes {
+        Some(b) => format!("{} MiB", b >> 20),
+        None => "NOT limited".to_owned(),
+    };
+    let processes = match limits.max_processes {
+        Some(n) if on.pids => format!("{n} processes and threads"),
+        Some(n) if plan.nproc => format!("{n} processes and threads (RLIMIT_NPROC)"),
+        _ => "processes NOT limited".to_owned(),
+    };
+    let whole = if groups.parent().is_some() {
+        "for all processes of a call together"
+    } else {
+        "for each process, NOT for all processes of a call together"
+    };
+    let memory = mib(limits.address_space_bytes);
+    let mut out = if on.memory || groups.parent().is_none() {
+        format!("{processes}; {memory} of memory and the CPU time {whole}")
+    } else {
+        format!("{processes}; {memory} of memory for each process; CPU time {whole}")
+    };
+    if on.memory && !on.swap {
+        out.push_str("; swap NOT limited");
+    }
+    out.push_str(&format!(
+        "; {} for each file, NOT for all files together",
+        mib(limits.max_file_bytes)
+    ));
+    match groups {
+        CgroupState::Off => {}
+        CgroupState::Unavailable(reason) => out.push_str(&format!("; no cgroup: {reason}")),
+        CgroupState::Ready(_) => {
+            for (there, name) in [(on.pids, "pids"), (on.memory, "memory")] {
+                if !there {
+                    out.push_str(&format!("; the cgroup has no {name} controller"));
+                }
+            }
+        }
+    }
+    let complete = match groups {
+        CgroupState::Off => plan.nproc,
+        _ => on.pids && on.memory,
+    };
+    (complete, out)
+}
+
+/// [`Plan::describe`] with what is missing in the limits of this plugin. The
+/// text has no path, process id or count, so that it is the same each time.
+fn describe_sandbox(plan: &Plan, groups: &CgroupState) -> String {
+    let mut out = plan.describe();
+    let on = groups.parent().map(|p| p.controllers()).unwrap_or_default();
+    if !plan.nproc && !on.pids {
+        out.push_str("; number of processes NOT limited");
+    }
+    if groups.parent().is_some() && plan.mechanism == Mechanism::Unsandboxed {
+        out.push_str("; the plugin can lift the limits of its cgroup");
+    }
+    out
+}
+
 /// A loaded native plugin: verified binary staged, sandbox planned.
 #[derive(Debug)]
 pub struct NativePlugin {
@@ -518,6 +593,7 @@ pub struct NativePlugin {
     profile: SandboxProfile,
     plan: Plan,
     egress: EgressScope,
+    groups: CgroupState,
     max_input_bytes: usize,
     max_output_bytes: usize,
     _staging: StagingDir,
@@ -566,6 +642,14 @@ impl NativePlugin {
         // A profile the sandbox would refuse at spawn (a relative path, a NUL)
         // refuses the load instead of every later invocation.
         probe_profile.validate()?;
+        if let Some(path) = probe_profile.cgroup_grant() {
+            return Err(SandboxError::InvalidProfile(format!(
+                "{} is, contains or lies in the cgroup file system, where a plugin could lift \
+                 its limits",
+                path.display()
+            ))
+            .into());
+        }
         let plan = entangle_sandbox::plan(
             &probe_profile,
             entangle_sandbox::probe(),
@@ -611,10 +695,19 @@ impl NativePlugin {
                  is visible to this process: the plugin runs without a GPU"
             );
         }
+        if !config.limits_logged.swap(true, Ordering::Relaxed) {
+            let (complete, text) = describe_limits(&profile.limits, &plan, &config.groups);
+            if complete {
+                tracing::info!("limits of native plugins: {text}");
+            } else {
+                tracing::warn!("limits of native plugins: {text}");
+            }
+        }
+        let sandbox = describe_sandbox(&plan, &config.groups);
         if plan.is_degraded() {
-            tracing::warn!(plugin = %plugin_id, sandbox = %plan.describe(), "native plugin runs with REDUCED isolation");
+            tracing::warn!(plugin = %plugin_id, %sandbox, "native plugin runs with REDUCED isolation");
         } else {
-            tracing::info!(plugin = %plugin_id, sandbox = %plan.describe(), "native plugin sandbox planned");
+            tracing::info!(plugin = %plugin_id, %sandbox, "native plugin sandbox planned");
         }
 
         Ok(Self {
@@ -622,6 +715,7 @@ impl NativePlugin {
             profile,
             plan,
             egress: egress_scope(grants),
+            groups: config.groups.clone(),
             max_input_bytes: config.max_input_bytes,
             max_output_bytes: config.max_output_bytes,
             _staging: staging,
@@ -636,6 +730,23 @@ impl NativePlugin {
     /// The sandbox profile (without the per-invocation CPU limit).
     pub fn profile(&self) -> &SandboxProfile {
         &self.profile
+    }
+
+    /// The limits of the group of one invocation: the numbers that hold for
+    /// each process, for all of them together.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn group_limits(&self, limits: &ResourceLimits) -> GroupLimits {
+        // bubblewrap stays in the group with two processes of its own.
+        let own = match self.plan.mechanism {
+            Mechanism::Bubblewrap { .. } => 2,
+            _ => 0,
+        };
+        GroupLimits {
+            memory_bytes: limits.address_space_bytes,
+            max_processes: limits.max_processes.map(|n| n.saturating_add(own)),
+            cpu_time_secs: limits.cpu_time_secs,
+            oom_kill_all: true,
+        }
     }
 
     /// Run one invocation in a fresh sandboxed process.
@@ -666,7 +777,14 @@ impl NativePlugin {
             .transpose()
             .map_err(SandboxError::from)?
             .unzip();
-            let cmd = entangle_sandbox::sandboxed_command_with(&profile, &self.plan, child)?;
+            // Where groups are possible, a call without one is refused: it
+            // would run with fewer limits than the operator was told.
+            let group = match self.groups.parent() {
+                Some(parent) => Some(parent.create(&self.group_limits(&profile.limits))?),
+                None => None,
+            };
+            let entry = group.as_ref().map(|g| g.entry()).transpose()?;
+            let cmd = entangle_sandbox::sandboxed_command_with(&profile, &self.plan, child, entry)?;
             let limits = InvokeLimits {
                 timeout: Duration::from_millis(timeout_ms.max(1)),
                 max_input_bytes: self.max_input_bytes,
@@ -674,7 +792,7 @@ impl NativePlugin {
                 exit_grace: InvokeLimits::default().exit_grace,
             };
             Ok(Supervisor::new(self.plugin_id.to_string(), limits)
-                .invoke(cmd, input)
+                .invoke_in(cmd, input, group)
                 .await?)
         }
     }
@@ -759,6 +877,73 @@ mod tests {
         assert_eq!(p.cwd.as_deref(), Some(own.as_path()));
         assert!(dirs.contains(&own));
         assert!(p.env.iter().any(|(k, _)| k == "ENTANGLE_SHARE_PHOTOS"));
+    }
+
+    /// A plugin that can write to a control group file system can lift its own
+    /// limits, so no grant may reach one, whether or not groups are used.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_grant_over_a_cgroup_file_system_refuses_the_load() {
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let Some(at) = mounts
+            .lines()
+            .find(|l| l.contains(" - cgroup"))
+            .and_then(|l| l.split(' ').nth(4))
+        else {
+            eprintln!("skipping: no cgroup file system is mounted");
+            return;
+        };
+        let staging = tempfile::tempdir().unwrap();
+        let config = NativeConfig {
+            staging_dir: Some(staging.path().to_path_buf()),
+            ..NativeConfig::default()
+        };
+        for dir in [at, "/sys", "/"] {
+            let err = NativePlugin::prepare(&pid(), b"\x7fELF", Some(Path::new(dir)), &[], &config)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("ENTANGLE-E0704"), "{dir}: {err}");
+            assert!(err.contains("cgroup file system"), "{dir}: {err}");
+        }
+        assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_text_of_the_limits_names_what_does_not_hold() {
+        let plan = |nproc, mechanism| Plan {
+            mechanism,
+            net_namespace: nproc,
+            seccomp: true,
+            landlock_net: true,
+            landlock_scopes: true,
+            no_new_privs: true,
+            network: NetworkIsolation::Denied,
+            nproc,
+        };
+        let landlock = || Mechanism::Landlock { abi: 7 };
+        let limits = ResourceLimits::default();
+        // Without a request for groups the command line says nothing of them.
+        let (complete, text) = describe_limits(&limits, &plan(true, landlock()), &CgroupState::Off);
+        assert!(complete, "{text}");
+        assert_eq!(
+            text,
+            "512 processes and threads (RLIMIT_NPROC); 2048 MiB of memory and the CPU time for \
+             each process, NOT for all processes of a call together; 4096 MiB for each file, NOT \
+             for all files together"
+        );
+        let (complete, text) =
+            describe_limits(&limits, &plan(false, landlock()), &CgroupState::Off);
+        assert!(
+            !complete && text.starts_with("processes NOT limited"),
+            "{text}"
+        );
+        let refused = CgroupState::Unavailable("why".into());
+        let (complete, text) = describe_limits(&limits, &plan(true, landlock()), &refused);
+        assert!(!complete && text.ends_with("; no cgroup: why"), "{text}");
+
+        let note = "number of processes NOT limited";
+        assert!(!describe_sandbox(&plan(true, landlock()), &refused).contains(note));
+        assert!(describe_sandbox(&plan(false, landlock()), &refused).contains(note));
     }
 
     #[test]

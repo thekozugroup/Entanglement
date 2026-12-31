@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use crate::cgroup::GroupEntry;
 use crate::egress::{EgressChild, EgressError};
 use crate::error::SandboxError;
 use crate::plan::{Mechanism, NetworkIsolation, Plan};
@@ -21,6 +22,8 @@ pub(crate) mod agent;
 
 /// Pre-built state the forked child consumes.
 struct ChildSetup {
+    /// The group of this invocation.
+    group: Option<GroupEntry>,
     limits: ResourceLimits,
     /// See [`Plan::nproc`].
     nproc: bool,
@@ -162,6 +165,15 @@ impl ChildSetup {
     /// locks. The first failure aborts the spawn (std reports it as the
     /// spawn error), so no child ever execs half-sandboxed.
     fn run(&self) -> io::Result<()> {
+        // First, so that everything the child does counts.
+        if let Some(group) = &self.group {
+            group.join()?;
+        }
+        // When the machine or the unit of the daemon runs out of memory, the
+        // kernel should end a plugin and not the daemon. Not a limit, so the
+        // plugin starts without it too.
+        #[cfg(target_os = "linux")]
+        let _ = crate::linux::userns::write_proc(c"/proc/self/oom_score_adj", b"1000");
         cloexec_inherited_fds()?;
         #[cfg(not(target_os = "linux"))]
         apply_limits(&self.limits, self.nproc)?;
@@ -282,17 +294,19 @@ fn canonical(p: &Path) -> PathBuf {
 ///
 /// A profile with [`Network::Scoped`] needs [`sandboxed_command_with`].
 pub fn sandboxed_command(profile: &SandboxProfile, plan: &Plan) -> Result<Command, SandboxError> {
-    sandboxed_command_with(profile, plan, None)
+    sandboxed_command_with(profile, plan, None, None)
 }
 
 /// [`sandboxed_command`] for a child with a scoped network: `egress` is the
 /// child's part of a running [`crate::egress::EgressProxy`]. The command owns
 /// it, and the child gets the proxy variables in place of any that the
-/// profile sets.
+/// profile sets. With `group` the child enters that group before it does
+/// anything else, and is not started if it cannot.
 pub fn sandboxed_command_with(
     profile: &SandboxProfile,
     plan: &Plan,
     egress: Option<EgressChild>,
+    group: Option<GroupEntry>,
 ) -> Result<Command, SandboxError> {
     profile.validate()?;
     let mode = match plan.network {
@@ -386,11 +400,15 @@ pub fn sandboxed_command_with(
 
     #[cfg(target_os = "linux")]
     let setup = ChildSetup {
+        group,
         bwrap_filter,
         ..build_setup(profile, plan, egress)?
     };
     #[cfg(not(target_os = "linux"))]
-    let setup = build_setup(profile, plan, egress)?;
+    let setup = ChildSetup {
+        group,
+        ..build_setup(profile, plan, egress)?
+    };
     let setup = Arc::new(setup);
     // SAFETY: `ChildSetup::run` is async-signal-safe (raw syscalls on data
     // prepared above; no allocation, no locks), which is the contract
@@ -443,6 +461,7 @@ fn build_setup(
         _ => native_filter(profile, plan)?,
     };
     Ok(ChildSetup {
+        group: None,
         limits: profile.limits.clone(),
         nproc: plan.nproc,
         no_new_privs: plan.no_new_privs,
@@ -467,6 +486,7 @@ fn build_setup(
     _egress: Option<EgressChild>,
 ) -> Result<ChildSetup, SandboxError> {
     Ok(ChildSetup {
+        group: None,
         limits: profile.limits.clone(),
         nproc: plan.nproc,
     })

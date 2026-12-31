@@ -138,10 +138,6 @@ fn a_missing_control_file_leaves_no_group() {
         ..NO_LIMITS
     };
     for (pids, memory, file) in [(true, false, "pids.max"), (false, true, "memory.events")] {
-        if test.dir.join(file).exists() {
-            // The controllers of the group above are on.
-            continue;
-        }
         let controllers = Controllers {
             pids,
             memory,
@@ -311,7 +307,7 @@ async fn processes_and_memory_are_limited_for_the_whole_group() {
     // The shell itself is one of the five, and it cannot start a sixth.
     let out = script(
         &group,
-        "for i in 1 2 3 4; do sleep 300 & done; echo four; sleep 0; echo not here",
+        "for i in 1 2 3 4; do sleep 300 >/dev/null 2>&1 & done; echo four; sleep 0; echo not here",
     )
     .output()
     .unwrap();

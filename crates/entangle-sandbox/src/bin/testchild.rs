@@ -40,6 +40,7 @@
 //! | `meet:<dir>:<k>:<n>` | the same, once k processes wait in dir                 |
 //! | `procs:<n>`          | the same with child processes                          |
 //! | `fill:<path>:<n>`    | write a file of n bytes; ok("filled") or err(errno)    |
+//! | `memory:<n>:<mib>`   | fill so much memory in each of n processes, then wait   |
 //! | `spin:<n>`           | compute without end in n processes                     |
 //!
 //! Started as `testchild drive <processes> <request>...` it is not the child
@@ -251,6 +252,20 @@ fn handle(req: &str) -> Result<Vec<u8>, String> {
             io::copy(&mut io::repeat(7).take(n), &mut f)
                 .map(|_| b"filled".to_vec())
                 .map_err(|e| errno_msg(&e))
+        }
+        "memory" => {
+            let (n, mib) = arg.split_once(':').ok_or("usage: memory:<n>:<mib>")?;
+            let n: u32 = n.parse().map_err(|e| format!("bad number: {e}"))?;
+            let mib: usize = mib.parse().map_err(|e| format!("bad number: {e}"))?;
+            for _ in 1..n {
+                // SAFETY: this helper is single-threaded here.
+                if unsafe { libc::fork() } == 0 {
+                    break;
+                }
+            }
+            let filled = std::hint::black_box(vec![7u8; mib << 20]);
+            std::thread::sleep(Duration::from_secs(20));
+            Ok(filled.len().to_string().into_bytes())
         }
         "spin" => {
             let n: u32 = arg.parse().map_err(|e| format!("bad number: {e}"))?;

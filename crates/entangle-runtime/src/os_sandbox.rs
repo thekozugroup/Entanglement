@@ -8,6 +8,8 @@
 //! [`trial`] actually engages it on two trivial children. The doctor command,
 //! `entangle print-platform`, and the native-plugin loader all use these.
 
+/// The control groups of native plugins ([`crate::NativeConfig::groups`]).
+pub use entangle_sandbox::cgroup;
 pub use entangle_sandbox::trial::TrialOutcome;
 pub use entangle_sandbox::{HostSupport, Plan, Policy, SandboxError};
 

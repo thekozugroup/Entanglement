@@ -92,7 +92,7 @@ async fn scoped(
     let mode = enforcement.mode().unwrap();
     let (proxy, child) = egress::start(options, mode).unwrap();
     let profile = profile().network(Network::Scoped);
-    let cmd = sandboxed_command_with(&profile, plan, Some(child)).unwrap();
+    let cmd = sandboxed_command_with(&profile, plan, Some(child), None).unwrap();
     let result = invoke(cmd, req).await;
     (result, proxy.refusals())
 }
@@ -255,7 +255,7 @@ async fn a_proxy_that_does_not_fit_the_plan_is_refused() {
     ];
     for (profile, plan, egress) in cases {
         let what = format!("{:?} {:?} {egress:?}", profile.network, plan.network);
-        let err = sandboxed_command_with(profile, plan, egress)
+        let err = sandboxed_command_with(profile, plan, egress, None)
             .expect_err(&what)
             .to_string();
         assert!(err.starts_with("ENTANGLE-E0673"), "{what}: {err}");

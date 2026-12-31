@@ -128,7 +128,7 @@ async fn a_scoped_plugin_reaches_the_proxy_only() {
     assert!(matches!(pl.network, NetworkIsolation::Scoped(_)));
     let run = |req: String| {
         let (proxy, child) = egress::start(options.clone(), EgressMode::HostLoopback).unwrap();
-        let cmd = sandboxed_command_with(&p, &pl, Some(child)).unwrap();
+        let cmd = sandboxed_command_with(&p, &pl, Some(child), None).unwrap();
         async move {
             let r = Supervisor::new("testchild", InvokeLimits::default())
                 .invoke(cmd, req.as_bytes())

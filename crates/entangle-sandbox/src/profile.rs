@@ -129,6 +129,22 @@ impl SandboxProfile {
         }
     }
 
+    /// The first path of the profile through which a control group file system
+    /// of this host could be reached (see [`crate::cgroup::overlaps_mount`]):
+    /// with it a child could lift its own limits.
+    pub fn cgroup_grant(&self) -> Option<&Path> {
+        [
+            &self.read_exec,
+            &self.read_only,
+            &self.read_write,
+            &self.devices,
+        ]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::as_path)
+        .find(|p| crate::cgroup::overlaps_mount(p))
+    }
+
     /// Append a program argument.
     pub fn arg(mut self, a: impl Into<OsString>) -> Self {
         self.args.push(a.into());

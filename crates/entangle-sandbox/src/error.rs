@@ -106,6 +106,28 @@ pub enum SupervisorError {
         timeout_ms: u64,
     },
 
+    /// ENTANGLE-E0968: the processes of the plugin used up their processor
+    /// time together; all of them were killed.
+    #[error(
+        "ENTANGLE-E0968: native plugin used up its {limit_secs}s of processor time \
+         (all its processes were killed)"
+    )]
+    CpuTime {
+        /// The limit.
+        limit_secs: u64,
+    },
+
+    /// ENTANGLE-E0991: the kernel killed the plugin at its memory limit.
+    #[error(
+        "ENTANGLE-E0991: native plugin reached its memory limit of {} MiB for all its \
+         processes together and was killed",
+        limit_bytes >> 20
+    )]
+    Memory {
+        /// The limit.
+        limit_bytes: u64,
+    },
+
     /// ENTANGLE-E0721: the plugin announced a response larger than the cap.
     /// The body is never read; the process group is killed.
     #[error(
