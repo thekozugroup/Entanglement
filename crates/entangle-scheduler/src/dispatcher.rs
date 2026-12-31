@@ -185,6 +185,10 @@ pub enum DispatchError {
     /// (`E0471`–`E0473`). Nothing was placed or sent.
     #[error("{0}")]
     Submit(#[from] crate::submit::SubmitError),
+    /// The key of the plugin's publisher is revoked on this node
+    /// (`ENTANGLE-E0951`). The task is not sent to another node either.
+    #[error("{0}")]
+    PublisherRevoked(#[from] entangle_signing::RevokedKey),
 }
 
 /// Combines a placement decision with the task output bytes.
@@ -587,6 +591,7 @@ impl Dispatcher {
         // Submit-time validation (ATC-INT-2 lives here): nothing has been
         // placed or sent yet.
         let envelope = self.verifier.validate_submit(&task.integrity)?;
+        self.kernel.check_publisher(&task.plugin)?;
         // §7.5: `Deterministic` is refused for a plugin whose manifest (as
         // this node's kernel loaded it) declares non-determinism. Executors
         // check their own copy as well.
@@ -1866,7 +1871,9 @@ impl Dispatcher {
         self.remote_attempt(task, peer, envelope).await.replica
     }
 
-    /// One attempt on `peer`.
+    /// One attempt on `peer`. Every task that leaves this node passes here,
+    /// so the publisher is checked here too: it may have been revoked since
+    /// the task was accepted.
     async fn remote_attempt(
         &self,
         task: &OneShotTask,
@@ -1882,6 +1889,9 @@ impl Dispatcher {
             cause,
             not_started,
         };
+        if let Err(revoked) = self.kernel.check_publisher(&task.plugin) {
+            return ended(Err(revoked.into()), None, true);
+        }
         match &self.remote {
             Some(remote) => {
                 let attempt = remote.dispatch_attempt(task, peer, envelope).await;

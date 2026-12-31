@@ -33,6 +33,9 @@
 //! either: it is final, and the error of an earlier attempt that may have run
 //! is reported instead of it.
 //!
+//! If the key of the plugin's publisher is revoked on this node meanwhile, no
+//! further attempt is sent (`ENTANGLE-E0951`).
+//!
 //! Streams have two more causes ([`RetryCause::Stalled`],
 //! [`RetryCause::Busy`]; see [`crate::stream::supervise`]), and there a
 //! refusal uses up an attempt. One-shot dispatch does not use them.

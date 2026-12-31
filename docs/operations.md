@@ -1518,7 +1518,11 @@ stays refused until you lift the revocation:
 - The key cannot be added to a keyring. An entry that exists stays and counts
   for nothing; `entangle keyring list` marks it `REVOKED`.
 - A running daemon unloads all plugins of the key at once, one
-  `ENTANGLE-W0950` in its log for each. New calls fail from then on. Calls and
+  `ENTANGLE-W0950` in its log for each. New calls fail from then on. A new
+  `entangle compute dispatch` of such a plugin fails too (`ENTANGLE-E0951`,
+  or `plugin not loaded` when this node has no transport to a peer), also when
+  a peer has the plugin loaded, and a task that was sent does not go on to
+  another node. Calls and
   streams that are running have 10 seconds to finish, all at the same time;
   then they are stopped and fail with `ENTANGLE-E0951`, and the processes of a
   native plugin are killed. This includes versions that a hot reload replaced
@@ -1571,8 +1575,8 @@ its identity since the export has to export again.
 
 **What it does not reach.**
 
-- A task that this node sends to a peer is run by that peer under its own
-  keyring and revocations.
+- A task that a peer already runs for this node goes on there, and its result
+  is accepted. The peer applies its own keyring and revocations.
 - `entangle compute stream --local` checks the key when it loads the plugin,
   not while the stream runs.
 - Host work that cannot be interrupted, such as compiling a component, runs to

@@ -19,12 +19,12 @@ use entangle_scheduler::{
     RemoteTaskServer, ReportPoller, ReportStatus, ReputationReason, RetryCause, SpeculationConfig,
     StaticAllowlist, TransportKind, TransportRouter, WorkerInfo, WorkerPool,
 };
-use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
+use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, RevocationSet, TrustEntry};
 use entangle_types::peer_id::PeerId;
 use entangle_types::plugin_id::PluginId;
 use entangle_types::resource::{GpuBackend, GpuRequirement};
 use entangle_types::task::{IntegrityPolicy, OneShotTask, PolicyKind, RetryPolicy};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 
 const WASM: &[u8] = include_bytes!("../../entangle-host/tests/fixtures/hello-pong.wasm");
 const GIB: u64 = 1 << 30;
@@ -47,6 +47,9 @@ enum Behaviour {
     Slow(Duration),
     /// Takes everything and never answers.
     Silent,
+    /// Takes a task and does nothing until this is changed, then behaves as it
+    /// says then.
+    Hold,
     /// This node has too many tasks open there, so none is sent.
     Full,
 }
@@ -102,6 +105,9 @@ impl Link for Net {
             return Err(LinkError::NoPlace(Duration::from_secs(1)));
         }
         self.log.lock().push((peer, kind));
+        while kind == "task" && behaviour() == Behaviour::Hold {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         match behaviour() {
             Behaviour::Silent => std::future::pending().await,
             Behaviour::DiesOnTask if kind == "task" => {
@@ -154,6 +160,9 @@ struct World {
     nodes: Vec<Node>,
     me: PeerId,
     kernel: Arc<Kernel>,
+    /// The keyring of `kernel`, and the publisher in it.
+    keyring: Arc<RwLock<Keyring>>,
+    publisher: IdentityKeyPair,
     pool: WorkerPool,
     remote: Arc<RemoteDispatch>,
     reports: Arc<ReportPoller>,
@@ -196,6 +205,7 @@ impl World {
         .unwrap();
 
         let kernel = |keyring: Keyring| {
+            let keyring = Arc::new(RwLock::new(keyring));
             let config = KernelConfig {
                 native: entangle_runtime::NativeConfig {
                     // The sandbox is not what is tested here.
@@ -204,8 +214,8 @@ impl World {
                 },
                 ..KernelConfig::default()
             };
-            let kernel = Kernel::new(config, keyring).unwrap();
-            Arc::new(kernel)
+            let kernel = Kernel::new(config, Arc::clone(&keyring)).unwrap();
+            (Arc::new(kernel), keyring)
         };
         let me = PeerId::from_public_key_bytes(&[0xAA; 32]);
         let pool = WorkerPool::new();
@@ -214,7 +224,7 @@ impl World {
                 let identity = IdentityKeyPair::generate();
                 let key = *identity.public().as_bytes();
                 let id = PeerId::from_public_key_bytes(&key);
-                let kernel = kernel(keyring.clone());
+                let (kernel, _) = kernel(keyring.clone());
                 let info = hardware(id, &format!("w{i}"));
                 let gate = CapabilityGate::for_identity(&identity)
                     .unwrap()
@@ -252,12 +262,14 @@ impl World {
         });
         let router = TransportRouter::new(me).with_link(net.clone() as Arc<dyn Link>);
         let remote = Arc::new(RemoteDispatch::with_router(Arc::new(router)));
-        let kernel = kernel(keyring);
+        let (kernel, keyring) = kernel(keyring);
         Self {
             net,
             nodes,
             me,
             kernel,
+            keyring,
+            publisher,
             reports: Arc::new(ReportPoller::new(remote.clone(), pool.clone(), TTL)),
             pool,
             remote,
@@ -279,6 +291,29 @@ impl World {
             self.load(&self.nodes[*i].kernel).await;
         }
         self.learn().await;
+    }
+
+    /// Revoke the key of the plugin on the submitter.
+    async fn revoke(&self) {
+        let mut set = RevocationSet::new();
+        set.revoke(
+            self.publisher.fingerprint(),
+            "",
+            0,
+            &IdentityKeyPair::generate(),
+        )
+        .unwrap();
+        self.keyring.write().apply_revocations(&set);
+        self.kernel.apply_revocations().await.unwrap();
+    }
+
+    /// Wait until `n` tasks were sent.
+    async fn until_sent(&self, n: usize) {
+        let start = Instant::now();
+        while self.sent("task") < n {
+            assert!(start.elapsed() < Duration::from_secs(60), "nothing sent");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     async fn learn(&self) {
@@ -806,6 +841,61 @@ async fn successes_are_recorded() {
     assert_eq!(result.chosen.peer_id, w.me);
     assert_eq!(seen(PolicyKind::None), (1, 2));
     assert_eq!(reputation.record(&w.me, PolicyKind::None).total, 0);
+}
+
+/// A plugin whose publisher is revoked here is not sent to a worker that still
+/// has it, for one replica or several, and also when nobody else has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_publisher_is_not_dispatched_to_a_peer() {
+    let w = World::new(2);
+    w.load(&w.kernel).await;
+    w.load_on(&[0, 1]).await;
+    let d = w.dispatcher(1.0);
+    let busy = w.pool.hold(w.me);
+    let result = d.dispatch_one_shot(w.task()).await.expect("runs");
+    assert!(result.attempts[0].remote, "a worker takes it before");
+    drop(busy);
+
+    w.revoke().await;
+    let mut replicated = w.task();
+    replicated.integrity = IntegrityPolicy::Deterministic { replicas: 2 };
+    for task in [w.task(), replicated] {
+        let err = d.dispatch_one_shot(task).await.unwrap_err();
+        assert!(err.to_string().starts_with("ENTANGLE-E0951"), "{err}");
+    }
+    assert_eq!(w.sent("task"), 1, "nothing was sent after the revocation");
+}
+
+/// A revocation while a task is with a worker keeps it from going to the next
+/// one, after a refusal and as a retry. After the refusal nothing ran, so the
+/// error is the revocation; after a loss it is the loss.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_stops_a_task_from_moving_on() {
+    for (then, code) in [
+        (Behaviour::Normal, "ENTANGLE-E0951"),
+        (Behaviour::DiesOnTask, "ENTANGLE-E0432"),
+    ] {
+        let w = World::new(2);
+        w.load_on(&[0, 1]).await;
+        w.behave(0, Behaviour::Hold);
+        w.behave(1, Behaviour::Hold);
+        let (d, task) = (w.dispatcher(1.0), w.task());
+        let running = tokio::spawn(async move { d.dispatch_one_shot(task).await });
+        w.until_sent(1).await;
+        w.revoke().await;
+        for i in 0..2 {
+            // The first worker refuses the task when it goes on normally.
+            if w.net.log.lock().contains(&(w.nodes[i].id, "task")) {
+                w.nodes[i].kernel.unload(&w.plugin).await.unwrap();
+            }
+        }
+        w.behave(0, then);
+        w.behave(1, then);
+        let err = running.await.unwrap().unwrap_err().to_string();
+        assert!(err.contains(code), "{err}");
+        assert_eq!(w.sent("task"), 1, "{err}");
+        assert_eq!(w.reserved(), 0);
+    }
 }
 
 /// The first worker goes silent, and there is no free place at the second. The
