@@ -693,7 +693,7 @@ async fn bubblewrap_runs_a_plugin_with_the_seccomp_filter() {
         host.bubblewrap = Some(path.into());
     }
     host.landlock_abi = Some(2);
-    host.bubblewrap_runs = Some(entangle_sandbox::trial::bubblewrap_runs(&host));
+    host.bubblewrap_runs = entangle_sandbox::trial::bubblewrap_runs(&host);
     if host.bubblewrap_runs != Some(true) || !host.seccomp {
         assert!(
             std::env::var("ENTANGLE_REQUIRE_BWRAP_TESTS").map_or(true, |v| v != "1"),

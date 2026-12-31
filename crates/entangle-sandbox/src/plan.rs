@@ -344,7 +344,7 @@ fn plan_scoped(host: &HostSupport, policy: Policy) -> Result<Plan, SandboxError>
             missing: missing.join(", "),
         });
     }
-    if let (None, Some(path)) = (abi, host.usable_bubblewrap()) {
+    if let (None, Some(path)) = (abi, host.usable_bubblewrap(Network::Scoped)) {
         // It confines files, but its network is all or nothing.
         let network = NetworkIsolation::Scoped(EgressEnforcement::Advisory);
         return Ok(bubblewrap(path, host, network));
@@ -438,7 +438,7 @@ fn plan_linux(
         ));
     }
 
-    if let Some(path) = host.usable_bubblewrap() {
+    if let Some(path) = host.usable_bubblewrap(profile.network) {
         let network = granted_or(profile, NetworkIsolation::Denied);
         return Ok(bubblewrap(path, host, network));
     }
@@ -754,7 +754,8 @@ mod tests {
     }
 
     /// Without Landlock everything depends on bubblewrap, so one that cannot
-    /// run a program is the same as none, for every kind of network.
+    /// run a program without network is the same as none for such a program.
+    /// It may still run one with network, so that one is not left unconfined.
     #[test]
     fn without_landlock_a_bwrap_that_does_not_run_is_not_used() {
         let host = |runs| HostSupport {
@@ -771,23 +772,23 @@ mod tests {
                 }
             }
         }
-        let p = plan(&scoped, &host(Some(true)), OPT_OUT).unwrap();
-        assert!(matches!(p.mechanism, Mechanism::Bubblewrap { .. }));
-
         let broken = host(Some(false));
         assert!(!broken.has_primitive());
-        for profile in [no_net(), net()] {
-            let err = plan(&profile, &broken, STRICT).unwrap_err().to_string();
-            assert!(err.contains("ENTANGLE-E0700"), "{err}");
-            assert!(
-                err.contains("/usr/bin/bwrap cannot run a program here"),
-                "{err}"
-            );
-        }
-        for profile in [no_net(), net(), scoped] {
-            let p = plan(&profile, &broken, OPT_OUT).unwrap();
-            assert_eq!(p.mechanism, Mechanism::Unsandboxed);
-            assert!(p.seccomp && p.is_degraded(), "{}", p.describe());
+        let err = plan(&no_net(), &broken, STRICT).unwrap_err().to_string();
+        assert!(err.contains("ENTANGLE-E0700"), "{err}");
+        assert!(
+            err.contains("/usr/bin/bwrap cannot run a program here"),
+            "{err}"
+        );
+        let p = plan(&no_net(), &broken, OPT_OUT).unwrap();
+        assert_eq!(p.mechanism, Mechanism::Unsandboxed);
+        assert!(p.seccomp && p.is_degraded(), "{}", p.describe());
+
+        for runs in [Some(true), Some(false), None] {
+            for profile in [net(), scoped.clone()] {
+                let p = plan(&profile, &host(runs), OPT_OUT).unwrap();
+                assert!(matches!(p.mechanism, Mechanism::Bubblewrap { .. }));
+            }
         }
     }
 

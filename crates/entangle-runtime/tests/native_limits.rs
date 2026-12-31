@@ -173,10 +173,12 @@ async fn a_call_runs_in_a_group_or_not_at_all() {
         let (kernel, id) = (kernel.clone(), id.clone());
         async move { ask(&kernel, &id, "sleep:1500").await }
     });
+    // Without Landlock the processes of bubblewrap are in the group too.
+    let several = entangle_sandbox::probe().landlock_abi.is_none();
     eventually("the plugin runs in a group", || {
-        test.groups()
-            .first()
-            .is_some_and(|g| processes(&test.dir.join(g)).len() == 1)
+        let group = test.groups().first().map(|g| test.dir.join(g));
+        let found = group.map_or(0, |g| processes(&g).len());
+        found == 1 || (several && found > 1)
     });
     assert_eq!(running.await.unwrap(), 1500);
     assert!(test.groups().is_empty(), "{:?}", test.groups());

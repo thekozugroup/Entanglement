@@ -864,7 +864,7 @@ Docker, `docker logs -f entangled` shows the same JSON stream; pass
 | `entangle`/`entangled` fail identity checks with "PEM parse failed" / corrupt key | `identity.key` truncated, corrupted, or edited by hand | Restore from backup (§7, `entangle restore`); if none exists, move the damaged file away and run `entangle init`, which then generates a new identity — but every existing pairing must be redone via `entangle pair`. |
 | `entangle doctor`'s `identity-perms` or `dir-perms` check warns | File/dir permissions loosened outside the tool (e.g. by a backup/restore process, or an `umask` override) | `chmod 600 ~/.entangle/identity.key` / `chmod 700 ~/.entangle` as suggested in the check's own output. |
 | `entangled status` fails | Daemon not running, socket path mismatch, or daemon wedged (`ENTANGLE-E0873`) | Check `systemctl status entangled` / `docker ps`; confirm the socket path matches (`--socket` override vs. default `$HOME/.entangle/sock`); check logs for the last activity before it stopped responding. |
-| Native plugin refused with `ENTANGLE-E0700` / `E0701` | No sandbox primitive on this host (E0700), or one exists but cannot take the network away (E0701) | Run `entangle doctor` (§12). Enable Landlock / install bubblewrap; or, knowingly, set `allow_unsandboxed_native = true`. |
+| Native plugin refused with `ENTANGLE-E0700` / `E0701` | No sandbox primitive on this host (E0700), or one exists but cannot take the network away (E0701). An installed bubblewrap may be unable to run, for example in the systemd unit; the message says so | Run `entangle doctor` (§12). Enable Landlock / install bubblewrap; or, knowingly, set `allow_unsandboxed_native = true`. |
 | Native plugin with `net.lan` or `net.wan` refused with `ENTANGLE-E0672` | This host cannot limit the plugin to the granted destinations; the message names the missing layer | For "unprivileged user namespaces", allow them for the daemon (§12, AppArmor profile). Landlock and seccomp are needed too. Or, knowingly, set `allow_unsandboxed_native = true`. |
 | Native plugin invocation fails with `ENTANGLE-E0726` | A sandbox step failed in the child before `exec` (fail-closed), e.g. user namespaces blocked by a container's seccomp profile after the probe | Check `entangle doctor`'s `sandbox trial` line; the error carries the OS errno. |
 | Plugin load refused with `ENTANGLE-E0507` | The artifact is not what `runtime` declares (an executable shipped as `wasm`, a component shipped as `native`, or a binary for another OS) | Rebuild with `entangle plugins build`, which picks the artifact kind from the manifest. |
@@ -1623,11 +1623,13 @@ the profile; everything else is denied.
 Fallbacks: **bubblewrap** when Landlock is absent, and for a plugin without
 network grant and without `host.docker-socket` when Landlock is below ABI 3 (kernel
 older than 6.2), which does not restrict truncation. In both cases the daemon first runs `true` under `bwrap`
-with the same options: a host can allow user and network namespaces and refuse the
+with the options for a plugin without network: a host can allow user and network namespaces and refuse the
 others that `bwrap` needs, as `packaging/entangled.service` does. `bwrap` installs the
 same seccomp filter. Without a `bwrap` that works a host with an older Landlock uses
 Landlock, and the plan names what it leaves open; a host without Landlock refuses native
-plugins with `ENTANGLE-E0700`. **Seatbelt** (`sandbox-exec
+plugins with `ENTANGLE-E0700`, and every plugin with a network grant with `ENTANGLE-E0672`,
+unless `allow_unsandboxed_native` is set. With that setting a plugin with a network grant
+runs under an installed `bwrap`, and its calls fail if that `bwrap` does not work here. **Seatbelt** (`sandbox-exec
 -p <generated profile>`) on macOS. `bwrap` is used only from `/usr/bin`, `/bin`,
 `/usr/local/bin` or `/run/current-system/sw/bin`, and `sandbox-exec` only from
 `/usr/bin`, never from `PATH`. On hosts that restrict unprivileged user

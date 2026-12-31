@@ -10,6 +10,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::profile::Network;
+
 /// The operating-system family, as far as native plugins are concerned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Platform {
@@ -49,10 +51,10 @@ pub struct HostSupport {
     /// (Linux).
     pub bubblewrap: Option<PathBuf>,
     /// Whether `bwrap` ran a program with every namespace and mount that a
-    /// plugin gets (Linux). It needs more than `user_namespaces` says: a
-    /// service manager or a container can allow only some kinds of namespace.
-    /// `None` when it was not tried: without a `bwrap`, and from Landlock
-    /// ABI 3 on, where Landlock is used.
+    /// plugin without network gets (Linux). It needs more than
+    /// `user_namespaces` says: a service manager or a container can allow only
+    /// some kinds of namespace. `None` when it was not tried: without a `bwrap`
+    /// or a program to run, and from Landlock ABI 3 on, where Landlock is used.
     pub bubblewrap_runs: Option<bool>,
     /// [`SANDBOX_EXEC_PATH`], if it is there (macOS).
     pub sandbox_exec: Option<PathBuf>,
@@ -62,17 +64,20 @@ impl HostSupport {
     /// Whether any primitive that can confine the filesystem is present.
     pub fn has_primitive(&self) -> bool {
         match self.platform {
-            Platform::Linux => self.landlock_abi.is_some() || self.usable_bubblewrap().is_some(),
+            Platform::Linux => {
+                self.landlock_abi.is_some() || self.usable_bubblewrap(Network::None).is_some()
+            }
             Platform::MacOs => self.sandbox_exec.is_some(),
             Platform::Unsupported { .. } => false,
         }
     }
 
-    /// The `bwrap` executable, unless it was seen to fail here.
-    pub(crate) fn usable_bubblewrap(&self) -> Option<&PathBuf> {
-        self.bubblewrap
-            .as_ref()
-            .filter(|_| self.bubblewrap_runs != Some(false))
+    /// The `bwrap` executable, unless it was seen to fail here. The trial
+    /// takes the network away, and a host can refuse only that, so it says
+    /// nothing about a program with network.
+    pub(crate) fn usable_bubblewrap(&self, network: Network) -> Option<&PathBuf> {
+        let failed = network == Network::None && self.bubblewrap_runs == Some(false);
+        self.bubblewrap.as_ref().filter(|_| !failed)
     }
 
     /// One-line operator-facing summary, e.g. for `entangle doctor` and
@@ -126,6 +131,13 @@ impl HostSupport {
     }
 }
 
+/// Whether the plan is another one if `bwrap` runs: without Landlock, and with
+/// one that does not restrict truncation.
+#[cfg(any(target_os = "linux", test))]
+fn depends_on_bubblewrap(landlock_abi: Option<u32>) -> bool {
+    landlock_abi.is_none_or(|abi| abi < 3)
+}
+
 /// Probe the host once and cache the answer for the life of the process.
 pub fn probe() -> &'static HostSupport {
     static CACHE: OnceLock<HostSupport> = OnceLock::new();
@@ -148,8 +160,8 @@ pub fn probe_uncached() -> HostSupport {
             bubblewrap_runs: None,
             sandbox_exec: None,
         };
-        if host.bubblewrap.is_some() && host.landlock_abi.is_none_or(|abi| abi < 3) {
-            host.bubblewrap_runs = Some(crate::trial::bubblewrap_runs(&host));
+        if depends_on_bubblewrap(host.landlock_abi) {
+            host.bubblewrap_runs = crate::trial::bubblewrap_runs(&host);
         }
         host
     }
@@ -245,6 +257,18 @@ fn is_executable(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bubblewrap_is_tried_without_landlock_and_below_abi_3() {
+        for (abi, tried) in [
+            (None, true),
+            (Some(1), true),
+            (Some(2), true),
+            (Some(3), false),
+        ] {
+            assert_eq!(depends_on_bubblewrap(abi), tried, "{abi:?}");
+        }
+    }
 
     #[test]
     fn probe_is_cached_and_platform_consistent() {

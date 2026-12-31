@@ -86,14 +86,12 @@ fn run_quiet(profile: &SandboxProfile, plan: &Plan) -> Result<bool, String> {
 
 /// Whether the `bwrap` of `host` can run `true` with the namespaces, mounts and
 /// the filter that a plugin without network gets (blocking; spawns a
-/// short-lived child). `false` too when there is no `bwrap` or no `true`.
+/// short-lived child). `None` when there is no `bwrap` or no `true`.
 #[cfg(target_os = "linux")]
-pub fn bubblewrap_runs(host: &crate::probe::HostSupport) -> bool {
-    let (Some(bwrap), Some(truth)) = (&host.bubblewrap, find(TRUES)) else {
-        return false;
-    };
+pub fn bubblewrap_runs(host: &crate::probe::HostSupport) -> Option<bool> {
+    let (bwrap, truth) = (host.bubblewrap.as_ref()?, find(TRUES)?);
     let plan = crate::plan::bubblewrap(bwrap, host, crate::plan::NetworkIsolation::Denied);
-    run_quiet(&trial_profile(truth), &plan) == Ok(true)
+    Some(run_quiet(&trial_profile(truth), &plan) == Ok(true))
 }
 
 /// Where `true` is looked for.
@@ -230,11 +228,11 @@ mod tests {
     fn a_bwrap_that_fails_is_not_taken_for_one_that_runs() {
         let mut host = crate::probe().clone();
         for (bwrap, runs) in [
-            (None, false),
-            (find(&["/usr/bin/false", "/bin/false"]), false),
-            (Some("/no/such/bwrap".into()), false),
+            (None, None),
+            (find(&["/usr/bin/false", "/bin/false"]), Some(false)),
+            (Some("/no/such/bwrap".into()), Some(false)),
             // Ignores its arguments, so this shows that they are accepted.
-            (find(TRUES), true),
+            (find(TRUES), Some(true)),
         ] {
             host.bubblewrap = bwrap;
             assert_eq!(bubblewrap_runs(&host), runs, "{:?}", host.bubblewrap);
