@@ -31,7 +31,8 @@
 //! | E0630–E0639 | `mesh.iroh` transport (see `entangle-mesh-iroh`) |
 //! | E0640–E0649 | `mesh.tailscale` transport (see `entangle-mesh-tailscale`) |
 //! | E0650–E0659 | Observability: OTLP exporter, metrics endpoint, diag (see `entangle-observability`, `entangle-bin`); E0650 retired |
-//! | E0660–E0679 | Agent sessions and `entangle agent run` (see `entangle-agent-host`) |
+//! | E0660–E0671, E0679 | Agent sessions and `entangle agent run` (see `entangle-agent-host`) |
+//! | E0672–E0678 | The network scope of native plugins and agents (`entangle_sandbox::egress`, `entangle_sandbox::SandboxError`) |
 //! | E0680–E0699 | Agent sessions, continued: the OS sandbox of the agent subprocess (`entangle_sandbox::agent::AgentSandboxError`, `entangle-cli` `cmd::agent`), the gateway's built-in `entangle` capability server and deferred adapters (see `entangle-agent-host`) |
 //! | E0700–E0719 | OS-sandbox engagement (see `entangle-sandbox`) |
 //! | E0720–E0739 | Native-plugin supervisor (see `entangle-sandbox`) |

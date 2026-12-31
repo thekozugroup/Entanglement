@@ -121,6 +121,7 @@
 
 pub mod agent;
 pub mod bwrap;
+pub mod egress;
 pub mod error;
 pub mod frame;
 pub mod net;
