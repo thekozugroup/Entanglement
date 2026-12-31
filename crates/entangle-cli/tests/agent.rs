@@ -3,12 +3,20 @@
 
 use assert_cmd::Command;
 use predicates::prelude::*;
+use std::path::{Path, PathBuf};
 use std::{fs, os::unix::fs::PermissionsExt};
 use tempfile::TempDir;
 
 #[path = "../../../tests/support/fake_exe.rs"]
 mod fake_exe;
 use fake_exe::write_executable;
+
+/// A `--config` file without servers. The file has to exist.
+fn no_servers(dir: &Path) -> PathBuf {
+    let path = dir.join("no-servers.json");
+    std::fs::write(&path, "{}").unwrap();
+    path
+}
 
 /// The CLI with a home directory of its own in `dir`: sessions write their
 /// audit file there.
@@ -103,7 +111,7 @@ fn agent_run_missing_binary_is_actionable_and_cleans_up() {
     entangle(dir.path())
         .env("ENTANGLE_SESSIONS_DIR", &sessions)
         .args(["agent", "run", "claude-code", "--config"])
-        .arg(dir.path().join("none.json"))
+        .arg(no_servers(dir.path()))
         .arg("--bin")
         .arg(dir.path().join("does-not-exist"))
         .assert()
@@ -438,7 +446,7 @@ fn signal_cli(
     let ready = dir.path().join("ready");
     let mut cli = std::process::Command::new(assert_cmd::cargo::cargo_bin("entangle"))
         .args(["agent", "run", "claude-code", "--config"])
-        .arg(dir.path().join("none.json"))
+        .arg(no_servers(dir.path()))
         .arg("--bin")
         .arg(&agent)
         .env("ENTANGLE_SESSIONS_DIR", dir.path().join("sessions"))

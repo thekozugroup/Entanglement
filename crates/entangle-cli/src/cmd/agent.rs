@@ -358,6 +358,11 @@ async fn run_agent(args: RunArgs) -> Result<i32> {
         )?;
     }
     let source = args.config.clone().map(utf8).transpose()?;
+    if let Some(path) = &source {
+        // The adapters read a missing file as an empty one, which is right only
+        // for the agent's own default files.
+        std::fs::metadata(path).with_context(|| format!("reading --config {path}"))?;
+    }
     let mut session = AgentSession::prepare(&args.agent, source.as_deref())
         .with_context(|| format!("reading {} MCP config", args.agent))?;
 

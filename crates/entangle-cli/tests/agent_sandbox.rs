@@ -16,6 +16,13 @@ use tempfile::TempDir;
 mod fake_exe;
 use fake_exe::write_executable;
 
+/// A `--config` file without servers. The file has to exist.
+fn no_servers(dir: &Path) -> PathBuf {
+    let path = dir.join("no-servers.json");
+    std::fs::write(&path, "{}").unwrap();
+    path
+}
+
 fn entangle() -> Command {
     Command::cargo_bin("entangle").unwrap()
 }
@@ -68,7 +75,7 @@ impl Fixture {
             .env("OUTSIDE", self.outside.path())
             .env_remove("ENTANGLE_AGENT_SANDBOX_PROBE")
             .args(["agent", "run", "claude-code", "--config"])
-            .arg(self.project.path().join("none.json"))
+            .arg(no_servers(self.project.path()))
             .arg("--bin")
             .arg(&self.agent)
             .args(extra);
@@ -421,7 +428,7 @@ fn sandboxed_agent_cannot_read_the_daemon_token() {
         .env("ENTANGLE_SESSIONS_DIR", f.sessions.path().join("s"))
         .env_remove("ENTANGLE_AGENT_SANDBOX_PROBE")
         .args(["agent", "run", "claude-code", "--config"])
-        .arg(f.project.path().join("none.json"))
+        .arg(no_servers(f.project.path()))
         .arg("--bin")
         .arg(&agent);
     let out = cmd.output().unwrap();
