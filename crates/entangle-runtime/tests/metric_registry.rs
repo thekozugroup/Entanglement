@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use entangle_runtime::{IntegrityError, MetricRegistry};
+use entangle_runtime::{DisabledPlugins, IntegrityError, MetricRegistry};
 use entangle_signing::{sign_artifact, IdentityKeyPair, Keyring, TrustEntry};
 use parking_lot::RwLock;
 
@@ -295,6 +295,40 @@ fn a_tampered_metric_package_is_refused() {
     let err = registry.load_from_dir(dir.path()).unwrap_err();
     assert!(matches!(err, IntegrityError::MetricLoad { .. }), "{err}");
     assert!(err.to_string().contains("E0104"), "{err}");
+}
+
+/// `plugins disable` while the package is checked and compiled.
+#[test]
+fn a_metric_that_is_disabled_during_its_load_is_not_registered() {
+    let kp = IdentityKeyPair::generate();
+    let disabled = DisabledPlugins::default();
+    let (registry, _) = registry_trusting(&kp);
+    let registry = registry.with_disabled_plugins(disabled.clone());
+    let dir = package(
+        &kp,
+        &wat_metric(LEN_DIFF),
+        &manifest(&kp, "len-diff", 2, ""),
+    );
+    let id = format!("{}/len-diff@0.1.0", kp.fingerprint_hex());
+    let looks = std::cell::Cell::new(0);
+    let load = |disabled_at| {
+        looks.set(0);
+        disabled.replace([]);
+        registry.load_from_dir_if(dir.path(), &|| {
+            looks.set(looks.get() + 1);
+            if looks.get() == disabled_at {
+                disabled.replace([id.clone()]);
+            }
+        })
+    };
+    for look in [1, 2] {
+        let err = load(look).unwrap_err().to_string();
+        assert!(err.contains("ENTANGLE-E0759"), "{err}");
+        assert_eq!(looks.get(), look);
+        assert!(registry.list().is_empty());
+    }
+    load(3).unwrap();
+    assert_eq!((looks.get(), registry.list().len()), (2, 1));
 }
 
 /// An ordinary `run` plugin is not a metric component.

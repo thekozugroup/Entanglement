@@ -954,10 +954,12 @@ async fn resolve_metric(
     let reference = match metric_dir {
         Some(dir) => {
             // `[plugins] disabled` applies to metric packages too; pick up an
-            // `entangle plugins disable/enable` made since the last load.
-            state.refresh_disabled_plugins();
-            let dir = std::path::PathBuf::from(dir);
-            tokio::task::spawn_blocking(move || registry.load_from_dir(&dir))
+            // `entangle plugins disable/enable` made since the last load or
+            // during this one.
+            let (state, dir) = (Arc::clone(state), std::path::PathBuf::from(dir));
+            let load =
+                move || registry.load_from_dir_if(&dir, &|| state.refresh_disabled_plugins());
+            tokio::task::spawn_blocking(load)
                 .await
                 .map_err(|e| (-32000, format!("loading metric: {e}")))?
                 .map_err(|e| (-32000, format!("dispatch error: {e}")))?

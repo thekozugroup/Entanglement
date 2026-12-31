@@ -151,6 +151,17 @@ impl MetricRegistry {
     /// Reads files and compiles, and runs the `cosign` program under a cosign
     /// policy: async callers use `spawn_blocking`.
     pub fn load_from_dir(&self, dir: &Path) -> Result<MetricRef, IntegrityError> {
+        self.load_from_dir_if(dir, &|| ())
+    }
+
+    /// [`MetricRegistry::load_from_dir`] that calls `refresh` before each look at
+    /// the disabled plugins ([`crate::Kernel::set_disabled_plugins`]): before
+    /// the checks, after the cosign check and before the metric is registered.
+    pub fn load_from_dir_if(
+        &self,
+        dir: &Path,
+        refresh: &dyn Fn(),
+    ) -> Result<MetricRef, IntegrityError> {
         let label = dir.display().to_string();
         let load_err = |reason: String| IntegrityError::MetricLoad {
             source_path: label.clone(),
@@ -169,6 +180,7 @@ impl MetricRegistry {
             &pkg.manifest_bytes,
             &bundle,
             Some((&signature_file, cosign.as_deref())),
+            refresh,
         )
     }
 
@@ -194,7 +206,7 @@ impl MetricRegistry {
         manifest: &[u8],
         bundle: &SignatureBundle,
     ) -> Result<MetricRef, IntegrityError> {
-        self.load_verified(label, wasm, manifest, bundle, None)
+        self.load_verified(label, wasm, manifest, bundle, None, &|| ())
     }
 
     /// `signature_file`: the bytes `bundle` was parsed from, and the package's
@@ -206,6 +218,7 @@ impl MetricRegistry {
         manifest: &[u8],
         bundle: &SignatureBundle,
         signature_file: Option<(&[u8], Option<&[u8]>)>,
+        refresh: &dyn Fn(),
     ) -> Result<MetricRef, IntegrityError> {
         let load_err = |reason: String| IntegrityError::MetricLoad {
             source_path: label.to_owned(),
@@ -219,11 +232,15 @@ impl MetricRegistry {
             toml::from_str(text).map_err(|e| load_err(format!("manifest: {e}")))?;
         let manifest_v = validate(raw).map_err(|e| load_err(format!("manifest: {e}")))?;
         let plugin_id = manifest_v.plugin_id.clone();
-        if self.disabled.contains(&plugin_id) {
-            return Err(load_err(
-                crate::RuntimeError::PluginDisabled(plugin_id).to_string(),
-            ));
-        }
+        let check_enabled = || {
+            refresh();
+            if self.disabled.contains(&plugin_id) {
+                let disabled = crate::RuntimeError::PluginDisabled(plugin_id.clone());
+                return Err(load_err(disabled.to_string()));
+            }
+            Ok(())
+        };
+        check_enabled()?;
         if manifest_v.runtime != Runtime::Wasm {
             return Err(load_err(format!(
                 "{plugin_id} is not a wasm component; metrics run in the wasm sandbox"
@@ -268,6 +285,8 @@ impl MetricRegistry {
             policy
                 .verify(signed, cosign)
                 .map_err(|e| load_err(e.to_string()))?;
+            // That can have taken a minute.
+            check_enabled()?;
         }
 
         let reference = MetricRef {
@@ -283,11 +302,12 @@ impl MetricRegistry {
         let metric = LoadedMetric::from_bytes(
             &engine,
             wasm,
-            plugin_id,
+            plugin_id.clone(),
             reference.artifact_blake3,
             self.owner.clone(),
         )
         .map_err(|e| load_err(format!("not an entangle:integrity/metric component: {e}")))?;
+        check_enabled()?;
 
         self.metrics
             .write()
