@@ -30,7 +30,7 @@
 //! audit log and in `entangle_capability_denials_total{reason}`.
 
 use crate::{
-    audit::{AuditEvent, AuditLog},
+    audit::{AuditEvent, AuditLog, GrantMethod},
     errors::{BrokerError, Refusal},
     policy::{BrokerPolicy, CrossNodePolicy},
 };
@@ -72,14 +72,26 @@ pub struct Resolution {
     pub denied: Vec<(CapabilityKind, String)>,
 }
 
+/// One outstanding grant, as shown by `entangle perms list`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantRef {
+    /// The grant's id.
+    pub id: GrantId,
+    /// How it was given.
+    pub method: GrantMethod,
+    /// What it covers ([`CapabilityKind::params`]); empty when the capability
+    /// takes no parameters.
+    pub scope: String,
+}
+
 /// Where a declared capability stands, as shown by `entangle perms list`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrantState {
     /// Granted; these grants are outstanding.
     Granted {
-        /// Outstanding grant ids (the load-time grant plus any handles the
-        /// plugin holds right now).
-        grant_ids: Vec<GrantId>,
+        /// Outstanding grants, sorted by id (the load-time grant plus any
+        /// handles the plugin holds right now).
+        grants: Vec<GrantRef>,
     },
     /// Refused by the broker policy (tier ceiling or operator deny list).
     Denied {
@@ -116,16 +128,22 @@ struct PluginRecord {
     table: Mutex<GrantTable>,
 }
 
+/// What the grant table keeps for each outstanding grant.
+struct GrantEntry {
+    kind: CapabilityKind,
+    method: GrantMethod,
+}
+
 #[derive(Default)]
 struct GrantTable {
     /// Outstanding grants, keyed by id.
     ///
-    /// Only the [`CapabilityKind`] is stored: the holder is already the key
-    /// of the enclosing `plugins` map, so keeping a whole
-    /// [`GrantedCapability`] here would clone the [`PluginId`] (two
-    /// `String`s) per grant for no added information;
+    /// The holder is not stored: it is already the key of the enclosing
+    /// `plugins` map, so keeping a whole [`GrantedCapability`] here would
+    /// clone the [`PluginId`] (two `String`s) per grant for no added
+    /// information;
     /// [`Broker::snapshot_grants`] reassembles the public struct on demand.
-    grants: HashMap<GrantId, CapabilityKind>,
+    grants: HashMap<GrantId, GrantEntry>,
     /// Capability keys withdrawn by [`Broker::revoke`]. Checked and updated
     /// under the same lock as `grants`, so a grant can never be issued for a
     /// key between its revocation and the removal of its outstanding grants.
@@ -318,10 +336,10 @@ impl Broker {
         // Release any outstanding grants. The record is ours now (it is out of
         // the registry and nobody else holds a reference), so the grant table
         // can be taken by value.
-        for (gid, kind) in removed.table.into_inner().grants {
+        for (gid, grant) in removed.table.into_inner().grants {
             self.audit.record(AuditEvent::CapabilityReleased {
                 plugin: plugin.clone(),
-                capability: format_cap(&kind),
+                capability: format_cap(&grant.kind),
                 grant_id: gid,
                 at: SystemTime::now(),
             });
@@ -343,11 +361,22 @@ impl Broker {
     /// §11) — then applies the tier ceiling, the operator deny list
     /// ([`BrokerError::CapabilityDeniedByPolicy`]) and revocation
     /// ([`BrokerError::CapabilityRevoked`]); see the module docs for the
-    /// order. Every decision is audited and counted.
+    /// order. Every decision is audited and counted. The audit record names
+    /// the method [`GrantMethod::Host`].
     pub fn grant(
         &self,
         plugin: &PluginId,
         requested: &CapabilityKind,
+    ) -> Result<GrantedCapability, BrokerError> {
+        self.grant_as(plugin, requested, GrantMethod::Host)
+    }
+
+    /// [`Broker::grant`] for a grant given by `method`.
+    fn grant_as(
+        &self,
+        plugin: &PluginId,
+        requested: &CapabilityKind,
+        method: GrantMethod,
     ) -> Result<GrantedCapability, BrokerError> {
         // A panic while the grant table is being updated could leave it
         // half-written: never contained, even inside a plugin call (§2.1).
@@ -364,10 +393,10 @@ impl Broker {
             let record = plugins
                 .get(plugin)
                 .ok_or_else(|| BrokerError::PluginNotRegistered(plugin.clone()))?;
-            let decision = self.decide(record, requested);
+            let decision = self.decide(record, requested, method);
             (decision, SystemTime::now())
         };
-        self.record_decision(plugin, requested, decision, at)
+        self.record_decision(plugin, requested, method, decision, at)
     }
 
     /// Grant the declared capability whose manifest key (see
@@ -401,7 +430,7 @@ impl Broker {
             (declared, SystemTime::now())
         };
         match declared {
-            Some(cap) => self.grant(plugin, &cap),
+            Some(cap) => self.grant_as(plugin, &cap, GrantMethod::Fetch),
             None => {
                 if let Some(reg) = &self.metrics {
                     entangle_observability::catalog::capability_denial(
@@ -439,7 +468,7 @@ impl Broker {
             .ok_or_else(|| BrokerError::PluginNotRegistered(plugin.clone()))?;
         let mut out = Resolution::default();
         for cap in declared {
-            match self.grant(plugin, &cap) {
+            match self.grant_as(plugin, &cap, GrantMethod::Load) {
                 Ok(g) => out.granted.push(g),
                 Err(e @ BrokerError::PluginNotRegistered(_)) => return Err(e),
                 Err(e) => out.denied.push((cap, e.to_string())),
@@ -473,7 +502,7 @@ impl Broker {
             let mut withdrawn: Vec<GrantId> = table
                 .grants
                 .iter()
-                .filter(|(_, k)| k.key() == key)
+                .filter(|(_, g)| g.kind.key() == key)
                 .map(|(id, _)| *id)
                 .collect();
             withdrawn.sort_unstable();
@@ -572,17 +601,21 @@ impl Broker {
                             reason: format!("operator policy (deny_capabilities = {detail:?})"),
                         }
                     } else {
-                        let mut grant_ids: Vec<GrantId> = table
+                        let mut grants: Vec<GrantRef> = table
                             .grants
                             .iter()
-                            .filter(|(_, k)| *k == cap)
-                            .map(|(id, _)| *id)
+                            .filter(|(_, g)| g.kind == *cap)
+                            .map(|(id, g)| GrantRef {
+                                id: *id,
+                                method: g.method,
+                                scope: g.kind.params(),
+                            })
                             .collect();
-                        grant_ids.sort_unstable();
-                        if grant_ids.is_empty() {
+                        grants.sort_unstable_by_key(|g| g.id);
+                        if grants.is_empty() {
                             GrantState::NotGranted
                         } else {
-                            GrantState::Granted { grant_ids }
+                            GrantState::Granted { grants }
                         }
                     };
                     CapabilityStatus {
@@ -631,7 +664,12 @@ impl Broker {
 
     /// The broker's decision for `requested`, issuing the grant (under the
     /// plugin's table lock) when every check passes.
-    fn decide(&self, record: &PluginRecord, requested: &CapabilityKind) -> Result<GrantId, Denial> {
+    fn decide(
+        &self,
+        record: &PluginRecord,
+        requested: &CapabilityKind,
+        method: GrantMethod,
+    ) -> Result<GrantId, Denial> {
         // Deny-by-default: requested kind must be present in manifest capabilities.
         if !record.manifest.capabilities.iter().any(|c| c == requested) {
             return Err(Denial::NotDeclared);
@@ -652,7 +690,13 @@ impl Broker {
             return Err(Denial::Revoked);
         }
         let gid = self.next_grant_id.fetch_add(1, Ordering::Relaxed);
-        table.grants.insert(gid, requested.clone());
+        table.grants.insert(
+            gid,
+            GrantEntry {
+                kind: requested.clone(),
+                method,
+            },
+        );
         Ok(gid)
     }
 
@@ -662,6 +706,7 @@ impl Broker {
         &self,
         plugin: &PluginId,
         requested: &CapabilityKind,
+        method: GrantMethod,
         decision: Result<GrantId, Denial>,
         at: SystemTime,
     ) -> Result<GrantedCapability, BrokerError> {
@@ -692,6 +737,8 @@ impl Broker {
                 self.audit.record(AuditEvent::CapabilityGranted {
                     plugin: plugin.clone(),
                     capability,
+                    method,
+                    scope: requested.params(),
                     grant_id: gid,
                     at,
                 });
@@ -719,7 +766,7 @@ impl Broker {
             table
                 .grants
                 .remove(&grant_id)
-                .map(|k| (k, SystemTime::now()))
+                .map(|g| (g.kind, SystemTime::now()))
         };
 
         if let Some((kind, at)) = removed {
@@ -775,7 +822,7 @@ impl Broker {
 
         // 3. Biscuit is valid — ALSO enforce manifest deny-by-default.
         //    A biscuit grants are never a bypass for the manifest layer.
-        self.grant(plugin, requested)
+        self.grant_as(plugin, requested, GrantMethod::CapabilityToken)
     }
 
     /// Steps 1 and 2 of [`Broker::grant_with_biscuit`]: signature, expiry,
@@ -829,10 +876,10 @@ impl Broker {
                     .lock()
                     .grants
                     .iter()
-                    .map(|(grant_id, kind)| GrantedCapability {
+                    .map(|(grant_id, g)| GrantedCapability {
                         grant_id: *grant_id,
                         plugin: plugin.clone(),
-                        kind: kind.clone(),
+                        kind: g.kind.clone(),
                     })
                     .collect()
             })

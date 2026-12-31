@@ -2548,7 +2548,7 @@ audited and counted the same way.
 $ entangle perms list
 aabbccddeeff00112233445566778899/fetcher@0.3.1 (tier 3)
   net.wan [hosts=api.example.com:443]              denied: operator policy (deny_capabilities = "net.wan")
-  storage.local [scope=plugin mode=rw]             granted (grant 7)
+  storage.local [scope=plugin mode=rw]             granted (grant 7 by load)
 
 $ entangle perms revoke aabbccddeeff00112233445566778899/fetcher@0.3.1 storage.local
 storage.local revoked from aabbccddeeff00112233445566778899/fetcher@0.3.1; withdrew grant(s) 7
@@ -2561,7 +2561,21 @@ for good, add it to [security] deny_capabilities.
 per plugin, its effective tier and every declared capability with its
 parameters, `state` (`granted` with the outstanding `grant_ids` — the load-time
 grant plus any handle a running invocation holds; `denied` with the `reason`;
-`revoked`; `not-granted`). Both commands need the daemon.
+`revoked`; `not-granted`). `grants` lists the same grants with the `method` by
+which each was given and its `scope`:
+
+| Method | The grant was given |
+|---|---|
+| `load` | when the plugin was loaded, because its manifest declares the capability |
+| `fetch` | to the running plugin, which asked for it with `capability.fetch` |
+| `capability-token` | for a capability token that the caller presented |
+| `host` | by the program that embeds the broker |
+
+The scope is the capability's parameters (`scope=plugin mode=rw`,
+`hosts=api.example.com:443`) and empty for a capability without parameters.
+The text output shows it only where it differs from the declared parameters.
+Both commands need the daemon. With a daemon that does not report the method,
+`grants` is empty and the text shows the ids only.
 
 A revocation takes effect at once for `capability.fetch` (`revoked`,
 `ENTANGLE-E0125`) and for a wasm plugin's network access: new sockets and
@@ -2583,7 +2597,7 @@ capability away from every plugin, use `deny_capabilities` instead.
 
 Every grant, denial, release and revocation is recorded in the broker's
 audit log with the plugin, the capability and its parameters, the reason and
-the time.
+the time. The record of a grant has the fields `method` and `scope` of its own.
 
 ---
 

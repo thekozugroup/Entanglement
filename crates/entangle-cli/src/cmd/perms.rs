@@ -3,7 +3,7 @@
 //!
 //! `entangle perms list [<plugin>]` shows every declared capability of the
 //! daemon's loaded plugins with its broker state: `granted` (with the
-//! outstanding grant ids), `denied` (operator `[security]
+//! outstanding grant ids and how each grant was given), `denied` (operator `[security]
 //! deny_capabilities` or the tier ceiling, with the reason), `revoked`, or
 //! `not-granted`. `entangle perms revoke <plugin> <capability>` withdraws a
 //! capability until the plugin is reloaded: `capability.fetch` answers
@@ -14,7 +14,7 @@
 //! report on, so there is no `--allow-local` fallback.
 
 use clap::{Args, Subcommand};
-use entangle_rpc::methods::PermsListResult;
+use entangle_rpc::methods::{CapabilityGrantInfo, PermsListResult};
 use entangle_rpc::{Client as RpcClient, RpcError};
 use std::fmt::Write as _;
 
@@ -63,11 +63,14 @@ pub async fn run(args: PermsArgs) -> anyhow::Result<()> {
                 Some(p) => Some(plugin_ref::resolve_on_daemon(&client, &p).await?),
                 None => None,
             };
-            let r = client
+            let mut r = client
                 .perms_list(plugin.as_deref())
                 .await
                 .map_err(not_running)?;
             if json {
+                for c in r.plugins.iter_mut().flat_map(|p| &mut p.capabilities) {
+                    c.fill_scopes();
+                }
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
                 print!("{}", render_text(&r));
@@ -132,10 +135,7 @@ pub fn render_text(r: &PermsListResult) -> String {
                 format!("{} [{}]", c.capability, c.params)
             };
             let detail = match (c.state.as_str(), &c.reason) {
-                ("granted", _) => {
-                    let ids: Vec<String> = c.grant_ids.iter().map(ToString::to_string).collect();
-                    format!("granted (grant {})", ids.join(", "))
-                }
+                ("granted", _) => format!("granted ({})", grants_text(c)),
                 (state, Some(reason)) => format!("{state}: {reason}"),
                 (state, None) => state.to_owned(),
             };
@@ -145,10 +145,31 @@ pub fn render_text(r: &PermsListResult) -> String {
     out
 }
 
+/// `grant 4 by load, grant 9 by fetch`; the scope of a grant only when it
+/// differs from the declared one, which the line shows already. A daemon that
+/// does not send the method gives the plain list of ids.
+fn grants_text(c: &CapabilityGrantInfo) -> String {
+    if c.grants.is_empty() {
+        let ids: Vec<String> = c.grant_ids.iter().map(ToString::to_string).collect();
+        return format!("grant {}", ids.join(", "));
+    }
+    let grants: Vec<String> = c
+        .grants
+        .iter()
+        .map(|g| match &g.scope {
+            Some(scope) if *scope != c.params => {
+                format!("grant {} by {} [{scope}]", g.grant_id, g.method)
+            }
+            _ => format!("grant {} by {}", g.grant_id, g.method),
+        })
+        .collect();
+    grants.join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use entangle_rpc::methods::{CapabilityGrantInfo, PluginPerms};
+    use entangle_rpc::methods::{GrantDetail, PluginPerms};
 
     #[test]
     fn revoke_caveat_names_what_undoes_it_and_the_permanent_remedy() {
@@ -166,6 +187,52 @@ mod tests {
         );
     }
 
+    fn detail(grant_id: u64, method: &str, scope: Option<&str>) -> GrantDetail {
+        GrantDetail {
+            grant_id,
+            method: method.into(),
+            scope: scope.map(Into::into),
+        }
+    }
+
+    /// A daemon that does not know the field `grants` is still shown.
+    #[test]
+    fn an_answer_without_methods_shows_the_grant_ids() {
+        let r: PermsListResult = serde_json::from_str(
+            r#"{"plugins":[{"plugin_id":"p/x@0.1.0","effective_tier":3,"capabilities":[
+                {"capability":"compute.cpu","params":"","state":"granted","grant_ids":[4,9]}]}]}"#,
+        )
+        .unwrap();
+        assert!(render_text(&r).contains("granted (grant 4, 9)"));
+    }
+
+    /// The wire leaves out a scope that equals the declared parameters; the
+    /// JSON output names it for every grant.
+    #[test]
+    fn scopes_left_out_on_the_wire_are_filled_in() {
+        let mut c = CapabilityGrantInfo {
+            capability: "storage.local".into(),
+            params: "scope=plugin mode=rw".into(),
+            state: "granted".into(),
+            grant_ids: vec![4, 5],
+            grants: vec![
+                detail(4, "load", None),
+                detail(5, "fetch", Some("scope=plugin mode=ro")),
+            ],
+            reason: None,
+        };
+        c.fill_scopes();
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(json["grant_ids"], serde_json::json!([4, 5]));
+        assert_eq!(
+            json["grants"],
+            serde_json::json!([
+                {"grant_id": 4, "method": "load", "scope": "scope=plugin mode=rw"},
+                {"grant_id": 5, "method": "fetch", "scope": "scope=plugin mode=ro"},
+            ])
+        );
+    }
+
     #[test]
     fn renders_each_state() {
         let r = PermsListResult {
@@ -177,7 +244,12 @@ mod tests {
                         capability: "storage.local".into(),
                         params: "scope=plugin mode=rw".into(),
                         state: "granted".into(),
-                        grant_ids: vec![4],
+                        grant_ids: vec![4, 9, 12],
+                        grants: vec![
+                            detail(4, "load", None),
+                            detail(9, "fetch", Some("scope=plugin mode=rw")),
+                            detail(12, "fetch", Some("scope=plugin mode=ro")),
+                        ],
                         reason: None,
                     },
                     CapabilityGrantInfo {
@@ -185,6 +257,7 @@ mod tests {
                         params: "hosts=api.example.com:443".into(),
                         state: "denied".into(),
                         grant_ids: vec![],
+                        grants: vec![],
                         reason: Some("operator policy".into()),
                     },
                     CapabilityGrantInfo {
@@ -192,6 +265,7 @@ mod tests {
                         params: String::new(),
                         state: "revoked".into(),
                         grant_ids: vec![],
+                        grants: vec![],
                         reason: None,
                     },
                 ],
@@ -203,7 +277,13 @@ mod tests {
             text.contains("storage.local [scope=plugin mode=rw]"),
             "{text}"
         );
-        assert!(text.contains("granted (grant 4)"), "{text}");
+        assert!(
+            text.contains(
+                "granted (grant 4 by load, grant 9 by fetch, \
+                 grant 12 by fetch [scope=plugin mode=ro])"
+            ),
+            "{text}"
+        );
         assert!(text.contains("denied: operator policy"), "{text}");
         assert!(text.contains("net.lan"), "{text}");
         assert!(text.contains("revoked"), "{text}");

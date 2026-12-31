@@ -400,6 +400,12 @@ Standard lifecycle §4.6 in semantics: plugins request scopes at use-time; user 
 
 - **Audit:** every powerbox grant is logged with (plugin-id, capability, scope, timestamp, grant-method) to the observability plugin. `entangle perms list` shows current grants; `entangle perms revoke` removes them.
 
+> **Implementation note.** The interactive powerbox is not built. Every grant
+> that the broker gives is logged with the plugin id, the capability, the scope,
+> the time and the method: `load` (declared in the manifest), `fetch` (asked for
+> by the running plugin), `capability-token` or `host` (the program that embeds
+> the broker). `entangle perms list` shows the method of each grant.
+
 ### 4.7 Monotonic narrowing
 
 `capabilities::drop(handle)` permanently surrenders authority. as defined. ---
