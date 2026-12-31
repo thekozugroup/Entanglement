@@ -159,6 +159,11 @@ jobs:
           for manifest in plugins/*/Cargo.toml; do
             (cd "$(dirname "$manifest")" && cargo test --locked)
           done
+      # The docs job covers the workspace only, and this crate is outside it.
+      - name: Docker plugin documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cd plugins/docker && cargo doc --locked --no-deps
       - name: Rebuild fixtures and compare with the committed blobs
         run: |
           crates/entangle-scheduler/tests/fixtures/build.sh
