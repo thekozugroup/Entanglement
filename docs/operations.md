@@ -2329,7 +2329,7 @@ Trusted peers (2)
       plugins: 0f3c…/thumbnail@1.2.0
   ghost  c0de…  [trusted]
     no path: no transport currently knows how to reach this peer
-    hint: is the peer on the same LAN with mDNS allowed?; pair with it again, or add its address under [scheduler] peers
+    hint: is the peer on the same LAN with mDNS allowed?; add its address under [scheduler] peers, or pair with it again if both devices use relays
 
 Probe: 1 of 2 trusted peer(s) answered
 ```
@@ -2341,7 +2341,7 @@ candidate count; "began" is when the daemon confirmed the state, which for the
 state found at its start is shortly after that start)
 when `mesh.tailscale` runs, and for every paired peer (trusted or observer,
 not revoked) each path a transport currently knows: an mDNS sighting, an iroh address-book entry
-(`[scheduler] peers`), a tailscale candidate. Untrusted mDNS sightings are only
+(`[scheduler] peers` or pairing), a tailscale candidate. Untrusted mDNS sightings are only
 counted. When `peers.toml` cannot be used, the report says why
 (`peer_store_error` in the JSON) and lists no peer.
 
@@ -2351,7 +2351,7 @@ not reachable, by the rule of `entangle mesh routes` (§29).
 Each trusted peer also has a `route:` line: the transports remote dispatch
 would try for it right now, in order (§20), the transports it would skip and
 why (`tailscale: tailnet stopped (NeedsLogin)`, `iroh: not in the address
-book ([scheduler] peers)`, `... [mesh.overrides]`), and the transport the
+book ([scheduler] peers or pairing)`, `... [mesh.overrides]`), and the transport the
 last successful dispatch or stream to it used (the peer record's chosen
 transport). It is absent when this node dispatches nothing remotely.
 
@@ -3756,7 +3756,7 @@ the task or stream server.
 | `... the endpoint failed to start: ...` | The reason is in the text, usually a `[scheduler] bind` port that another program uses. The daemon goes on trying. |
 | `... iroh: ...` times out and the peer is behind another router | Its address needs a relay: copy it again from `entangle diag mesh` on the peer, with the `?relay=` part. |
 | `... iroh: ... its address ... is IPv6, and this endpoint has no IPv6 socket ...` | `[scheduler] bind` names only an IPv4 address, or this machine has no IPv6. See *IPv4 and IPv6* above. |
-| `... iroh: not in the address book ([scheduler] peers or pairing)` | Pair with the peer again, or add its long address under `[scheduler] peers` (it must also be trusted). |
+| `... iroh: not in the address book ([scheduler] peers or pairing)` | Add the long address of the peer under `[scheduler] peers` (it must also be trusted). If both devices use relays, pairing again also stores the address. |
 | `ENTANGLE-E0431 ... tailscale: ... rejected us (we are not in its allowlist)` | The peer runs `entangle-on-top` and has not trusted this node: pair the two (`entangle pair`) or `entangle mesh trust` this node on the peer. |
 | `... does not serve entangle/scheduler/1 over mesh.tailscale` | The peer's tailnet listener predates this release (it answered without protocol selection). Upgrade it; until then the router falls back to the next transport. |
 | Traffic uses a slower transport than expected | Check the `route:` line in `entangle diag mesh` (order, skips, last used) and `[mesh] preferred` / `[mesh.overrides]`. A connect failure on the first candidate (e.g. a stale tailnet address) silently falls back; `RUST_LOG=entangle_scheduler=debug` logs each failed attempt. |

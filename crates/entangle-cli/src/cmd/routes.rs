@@ -162,10 +162,11 @@ fn hints_for(
              pairing or from [scheduler] peers (`entangle config get scheduler.peers`)"
         ));
     } else if has(running, "iroh") {
+        // Pairing stores an address only if it names a relay.
         out.push(format!(
-            "mesh.iroh: pair with {name} again, or add its <pubkey-hex>@host:port address to \
-             [scheduler] peers (`entangle config get scheduler.peers`, then `entangle config set scheduler.peers \
-             <list>`)"
+            "mesh.iroh: add {name}'s <pubkey-hex>@host:port address to [scheduler] peers \
+             (`entangle config get scheduler.peers`, then `entangle config set scheduler.peers \
+             <list>`), or pair with {name} again if both devices use relays"
         ));
     }
     if has(running, "tailscale") {
@@ -817,6 +818,13 @@ mod tests {
             .hints
             .iter()
             .any(|h| h.contains("ask charlie-server")));
+        assert!(
+            charlie.hints.iter().any(|h| h
+                .starts_with("mesh.iroh: add charlie-server's <pubkey-hex>")
+                && h.ends_with("pair with charlie-server again if both devices use relays")),
+            "{:?}",
+            charlie.hints
+        );
         assert!(charlie
             .hints
             .iter()
@@ -1002,7 +1010,7 @@ mod tests {
             if failed {
                 assert!(bob.hints.iter().any(|h| h.contains("got no answer")));
                 assert!(
-                    !bob.hints.iter().any(|h| h.contains("add bob's")),
+                    !bob.hints.iter().any(|h| h.contains("<pubkey-hex>")),
                     "{:?}",
                     bob.hints
                 );
