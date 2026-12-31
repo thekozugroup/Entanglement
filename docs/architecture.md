@@ -4,7 +4,7 @@
 **Date:** 2026-04-29
 **Author:** Architect role
 **Audience:** experienced Rust engineers; implementing team Monday morning
-**Working name:** **Entanglement** (project brand) — published crates use the `entangle-*` prefix (see §0.1)
+**Working name:** **Entanglement** (project brand) — published crates use the `entangle-*` prefix (see §0)
 
 ---
 
@@ -15,6 +15,8 @@
 **License:** Apache-2.0
 
 **GitHub org:** `entanglement-dev` &nbsp;·&nbsp; **Crate prefix:** `entangle-*` &nbsp;·&nbsp; **Binaries:** `entangle` (CLI) and `entangled` (daemon) &nbsp;·&nbsp; **Homebrew tap:** `entanglement-dev/tap` &nbsp;·&nbsp; **Error code prefix:** `ENTANGLE-Exxxx`
+
+*Implementation note (names): the repository is `github.com/thekozugroup/Entanglement`. The organisation `entanglement-dev`, its tap `entanglement-dev/tap`, the crates.io packages, the plugin registry and the hosts below `entanglement.dev` are names of this design. The project has not published anything under them yet. Passages that use them, and the install commands with them, describe the plan. Sections 0.1 and 0.1.1, which some passages cite, are not part of this document any more; this section stands in their place.*
 
 **Naming history.** This project went through two prior codenames before settling on Entanglement. *Centrifuge* collided with `centrifugal/centrifuge` (Go pubsub) and the Centrifuge Chain L1. *Strata* collided with the `crates.io/crates/strata` package (alpenlabs Bitcoin-Stratum) and Strata Identity at `strata.io`. *Entanglement* is a heavily-loaded term in quantum computing (IBM Quantum, several blockchain projects), but the metaphor — paired devices share state and compute as if quantum-entangled — is the best conceptual fit. Crate-prefix and org policy use `entangle-*` and `entanglement-dev` to keep namespace ownership clean.
 
@@ -29,6 +31,8 @@ Cross-platform support per OS: sandbox primitive and install path:
 | Windows | x86_64, aarch64 | **WSL2 only** for Phase 1–3. Native Windows (AppContainer + Job Objects) deferred to Phase 5. | `winget install Entanglement.Entanglement` (installs WSL2 distro + daemon inside) | 1 (WSL2), 5 (native) |
 
 *Implementation note (deviation, Linux install path): `get.entanglement.dev` is not set up and nothing is released; `scripts/install.sh` is fetched from the repository. It always checks a SHA-256 file, which is not signed, and verifies the release's keyless cosign signature only when `cosign` is installed. Without it the script says that only the checksum was verified. It does not check the Ed25519 release signature. There is no `apt` or `dnf` repository.*
+
+*Implementation note (other install paths and macOS): the Homebrew formula `packaging/homebrew/entangle.rb` is a template with placeholders, for the tap name in the table; no tap is published yet. A `winget` package does not exist yet either. On macOS the sandbox is a generated Seatbelt profile; Endpoint Security and App Sandbox are not used.*
 
 Native Windows is rejected for MVP because AppContainer + Job Objects do not give equivalent rigor to Landlock/Seatbelt without significant kernel-driver-class work. Telling Windows users "use WSL2" is honest; promising "AppContainer parity" would not be. `entangle print-platform` prints the detected platform and which sandbox primitive it will use. **Tailscale availability per OS** (relevant because §6 elevates Tailscale to a first-class transport):
 
@@ -58,6 +62,8 @@ Entanglement is a **small Rust core runtime** that runs Wasm Component plugins u
 
 - A **substrate** for: compute scheduler, agent host, network manager — each a plugin.
 
+*Implementation note: there are two programs, `entangled` (crate `entangle-bin`) and `entangle` (crate `entangle-cli`). They are not static: the Linux release builds use the `gnu` targets and need glibc on the machine. The scheduler and the agent host are crates linked into these programs, not plugins (§2.2). A network manager does not exist, and this document does not define what it would do.*
+
 ### What Entanglement IS NOT
 
 - Not a container runtime; not a Kubernetes alternative; not a general orchestrator.
@@ -74,6 +80,8 @@ Entanglement is a **small Rust core runtime** that runs Wasm Component plugins u
 
 *Implementation note (Docker): the capability is the native plugin `plugins/docker`. It lists containers, reads bounded logs, and runs, starts, stops and removes containers of its own from images the operator lists; agents reach it with `entangle agent run --entangle-tools`. It is sealed only if the agent's user cannot open the Docker socket: the agent sandbox does not block Unix sockets (docs/agents.md).*
 
+*Implementation note (paths and plugins): the configuration, the keys and the state are in `.entangle` below the home directory on every platform, not in `~/.config/entangle`. There is no `scheduler` plugin and no `agent-host-claude-code` plugin (§2.2, §3.4), and no `entangle-mesh-fs` plugin: for storage shared between nodes only the protocol name `entangle/docs/1` is reserved.*
+
 ## 2. Core Runtime Responsibilities
 
 The **core runtime** (`entangle-core` crate) owns, exhaustively, just three things:
@@ -86,6 +94,8 @@ The **core runtime** (`entangle-core` crate) owns, exhaustively, just three thin
 
 Everything else — manifest validation, signature verification, OCI fetch, IPC framing, capability surfaces — is in **separate crates the core uses**. The core runtime depends on them but does not *contain* them.
 
+*Implementation note: the three responsibilities are spread over several crates. `entangle-core` holds only the fault handling of §2.1 (panic hook, supervisor, contained plugin calls). Start, signal handling and shutdown are in `entangle-bin`. The plugin host is `entangle-host` for components and `entangle-sandbox` for native plugins. `entangle-runtime` connects plugins, signature checks and the broker. The line budget of §10 counts all of these except `entangle-bin`. How native plugins communicate with the host is described in §3.4.*
+
 ### 2.1 Broker fault isolation
 
 A panic in the capability broker would kill the daemon. commits:
@@ -96,7 +106,7 @@ A panic in the capability broker would kill the daemon. commits:
 
 - Plugin states are reconstructed on restart from manifest + last-known-good. Mesh re-converges via SWIM in <10s.
 
-- We accept the tradeoff that a core panic = brief unavailability, in exchange for the operational simplicity of one binary. Documented honestly in §11 and the operator runbook.
+- We accept the tradeoff that a core panic = brief unavailability, in exchange for the operational simplicity of one binary. Documented honestly in §13 (item 6) and the operator runbook.
 
 > **Implementation note (fault isolation).** The broker is a library the
 > request-serving tasks call synchronously, not a task of its own, so the
@@ -111,6 +121,15 @@ A panic in the capability broker would kill the daemon. commits:
 > reconstructed from `~/.entangle/plugins.state.toml` through the full load
 > path. See `docs/operations.md` §22–§23.
 
+> **Implementation note (after a restart).** The daemon loads each recorded
+> plugin again from its package directory and compares the package with the
+> digests recorded at the last load. A package that has changed, or that fails
+> a check of the load path, is not loaded (`ENTANGLE-E0784`); its entry stays
+> in the file and is tried again at the next start. No copy of the last good
+> package is kept. SWIM is not used and there is no membership protocol: the
+> node finds its peers again through mDNS, by probing the tailnet, and from the
+> addresses in its configuration. No time limit is promised for this.
+
 ### 2.2 What's deliberately NOT in the core
 
 - HTTP server/client, telemetry exporter, config-reload watcher → plugins *(deviation: the Prometheus endpoint and the OTLP exporter ship built in — `entangle-observability`, `entangle-bin` — see §9.6)*
@@ -119,6 +138,8 @@ A panic in the capability broker would kill the daemon. commits:
 - The compute scheduler → `scheduler` plugin (§7)
 - The agent host → `agent-host-*` plugins (§8)
 - **Manifest validation, signature verification, OCI fetch, IPC framing** → separate `entangle-manifest`, `entangle-signing`, `entangle-oci`, `entangle-ipc` crates (the core *links* them, but the trust footprint is each crate's responsibility — see §10)
+
+*Implementation note: these parts are outside `entangle-core`, but they are not plugins. The transports (`entangle-mesh-local`, `entangle-mesh-iroh`, `entangle-mesh-tailscale`), the scheduler (`entangle-scheduler`) and the agent host (`entangle-agent-host`) are crates linked into the programs. The storage directories of plugins are managed by `entangle-host`; storage shared between nodes does not exist. No component watches `config.toml`: `entangle config reload` applies a changed `[security] max_tier_allowed`, `[plugins] disabled` is read before every load, and every other key needs a restart of the daemon.*
 
 ### 2.3 Layered architecture
 
@@ -157,7 +178,9 @@ flowchart TB
   L3 --> L4
 ```
 
-The trust footprint is L1+L2 — a CI check enforces that L1+L2 LOC stays under a budget (initial: 25k LOC excluding tests). L3 plugins ship inside the binary at first boot (solving. but can be replaced by the user via `entangle plugin replace`. ---
+The trust footprint is L1+L2 — a CI check enforces that L1+L2 LOC stays under a budget (initial: 25k LOC excluding tests). L3 plugins ship inside the binary at first boot but can be replaced by the user via `entangle plugin replace`. ---
+
+*Implementation note: no plugin is shipped in the binary. The boxes of layer 3 and the `scheduler` and `agent-host-claude` boxes of layer 4 are linked crates (§2.2), so they cannot be replaced, and `entangle plugin replace` does not exist. A plugin that a user installed is replaced by loading another version of it (§3.3).*
 
 ## 3. Plugin Model
 
@@ -168,6 +191,8 @@ Plugins are **WebAssembly components** targeting WASI Preview 2, executed by Was
 ### 3.2 ABI / contract
 
 Every plugin imports `entangle:plugin/lifecycle@0.1.0` plus its declared capability worlds. The lifecycle world (`init`/`activate`/`idle`/`shutdown`) is as defined.
+
+*Implementation note (languages): the repository has an SDK for Rust only (`entangle-sdk`). `entangle plugins build --wasm <FILE>` packages a component that another toolchain built; to run, it must export what the `plugin` or the `stream-plugin` world in `crates/entangle-wit/wit/world.wit` asks for. No component from another language is tested.*
 
 ### 3.3 Lifecycle
 
@@ -191,6 +216,8 @@ Standard lifecycle — install → load → validate → verify → pre-compile 
 For plugins needing raw access (CUDA, Node.js, exotic devices), Entanglement launches a native binary in a sandboxed subprocess. IPC is **Cap'n Proto** over a Unix Domain Socket (or named pipe on Windows). The OS sandbox is per §0.2: Seatbelt on macOS, Landlock+seccomp on Linux, deferred on native Windows. The agent-host commits to using this path for Claude Code, Codex, and OpenCode (§8).
 
 **Implementation deviation (Phase 1).** IPC is not Cap'n Proto: the host writes one length-prefixed request frame (`u32` big-endian length + input bytes) to the plugin's **stdin** and reads one response frame (`u32` length + tag byte `0` ok / `1` err + body) from its **stdout**; stderr goes to the daemon log. A single request/response shape needs no schema compiler, and a pipe pair needs no socket path the sandbox would have to expose. Each invocation runs a fresh sandboxed process (deadline → the process group is killed; an oversized response is refused from its header). See `crates/entangle-sandbox` (`frame`, `supervisor`).
+
+*Implementation note (agents).* Agents do not use this path. `entangle agent run` starts the installed agent program as a child process of the CLI, in a sandbox profile of its own (§8.2). An agent has no plugin manifest, no tier and no broker grants, and `[security] max_tier_allowed` does not apply to it. It does apply to the plugins that the agent calls through the gateway.
 
 ### 3.5 Subprocess sandbox honesty
 
@@ -241,6 +268,8 @@ Entanglement supports two paths against the **same Ed25519 publisher key**:
 
 4. At runtime, every capability invocation is checked against the granted handle (capability layer) AND the plugin's tier (a kernel-side flag controls "block tier ≥ N at runtime, e.g. user has globally disabled tier-5 plugins).
 
+*Implementation note (handles): the broker decides and logs every grant, but a host call does not take a handle as an argument. `capability.fetch` returns one, and `release` is the only function that accepts it. File and network access follow from the standing grants that the broker made at load: every call of a wasm plugin gets a WASI context with the granted directories and network rules, and a native plugin gets a sandbox profile. A revoked grant is missing in the next call of a wasm plugin. In a call that is already running, network access ends at once, and directories stay open until the call ends.*
+
 ### 4.2 The 5 tiers (definitions)
 
 | Tier | Authority level | Examples | Default policy |
@@ -250,6 +279,8 @@ Entanglement supports two paths against the **same Ed25519 publisher key**:
 | **3 — Networked** | LAN-wide, GPU-exclusive, agent invocation | scheduler, mesh-fs | prompt at install |
 | **4 — Privileged** | WAN egress wildcards, host-root storage scopes, agent bypass | backup tools, sync clients | prompt with warning |
 | **5 — Native** | Subprocess with OS sandbox, raw devices, kernel-bypass NICs | Claude Code agent, GPU drivers | hard prompt + per-session re-confirm |
+
+*Implementation note (native plugins): two kinds of direct access exist. `compute.gpu` opens the GPU device nodes of the host (`/dev/dri`, `/dev/kfd`, `/dev/nvidia*`), and `host.docker-socket` opens the Docker socket. The GPU is shared; a plugin cannot reserve it for itself. There is no capability for the root file system of the host, for other devices or for kernel-bypass network cards. A native plugin is one executable file in the format of the operating system. A script is refused, so a Node.js program must be packed into one executable together with its runtime. Agents are not plugins (§3.4).*
 
 ### 4.3 Tier ↔ capability binding
 
@@ -262,6 +293,8 @@ fn implied_tier(caps: &CapSet) -> u8 {
 ```
 
 This replaces the  hand-rolled if/else ladder. The function is one line; the data lives in the capability definitions. A property test enforces monotonicity (adding a capability never lowers implied tier). Adding a new capability requires declaring its `min_tier` — that's the security review surface.
+
+*Implementation note: the minimum tiers are not in the WIT files. They are in one Rust function, `CapabilityKind::min_tier` (`crates/entangle-types/src/capability.rs`). Its `match` lists every capability without a default, so a new one does not compile before it has a tier. For storage and `net.wan` the tier also depends on the parameters. The property test is `crates/entangle-manifest/tests/tier_property.rs`.*
 
 ### 4.4 Manifest schema (`entangle.toml`)
 
@@ -407,6 +440,8 @@ interface compute-gpu {
   resource device { /*... */ }
 }
 ```
+
+*Implementation note: the package `entangle:cap` and the annotation `min-tier` do not exist. `crates/entangle-wit/wit/capability.wit` has one interface for all capabilities, with an enum of their kinds and the functions `fetch` and `release`. §4.3 says where the minimum tiers are, and §4.1 how a grant takes effect.*
 
 ---
 
