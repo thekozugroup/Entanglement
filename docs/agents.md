@@ -577,10 +577,10 @@ enforces the other two limits by itself. That process does not depend on the
 terminal: suspended output, a stopped `entangle` (Ctrl-Z) or a closed terminal does
 not stop the count. The group also ends if `entangle` itself is ended or killed.
 
-On a kernel with Landlock below ABI 6 (before Linux
-6.12) nothing keeps the agent from stopping or ending that process. The CPU time then
-holds only for each process, and what runs in the background can go on after the
-session. A warning at the start says so.
+On a kernel with Landlock below ABI 6 (before Linux 6.12) nothing keeps the agent
+from stopping or ending that process. The CPU time then holds only for each process,
+and what runs in the background can go on after the session. A warning at the start
+says so.
 
 MCP servers are started by the gateway, outside the group, and are not counted.
 Neither is a process that somebody else starts for the agent, which needs
