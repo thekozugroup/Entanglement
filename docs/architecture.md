@@ -320,6 +320,11 @@ ed25519 = "...sig over manifest+component..."
 > limits. A `net.wan` without `hosts`, or with a `*` entry, is a WAN egress
 > wildcard and implies tier 4 (§4.2).
 
+> **Implementation note (`[limits]`).** An optional table that is not in the
+> example above: `memory-mb`, `cpu-time-secs`, `max-processes` and `max-file-mb`
+> of a native plugin. It can only lower the limits of the node (`[native]` in
+> config.toml). A wasm plugin with the table is refused (`ENTANGLE-E0967`).
+
 > **Implementation note (`[lifecycle]`).** `activation` defaults to `"eager"`
 > (the spec gives no default; eager is how plugins loaded before the table
 > existed behave). The "instance" that lazy activation defers and

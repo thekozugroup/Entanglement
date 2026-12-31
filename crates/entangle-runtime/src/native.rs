@@ -48,6 +48,7 @@ use std::time::Duration;
 
 use entangle_broker::GrantedCapability;
 use entangle_host::storage::{create_private_dir, resolve_trusted};
+use entangle_manifest::limits::PluginLimits;
 use entangle_sandbox::egress::{EgressHost, EgressOptions};
 use entangle_sandbox::{
     CgroupState, EgressScope, GroupLimits, InvokeLimits, Mechanism, Network, NetworkIsolation,
@@ -338,8 +339,8 @@ pub struct ProfileInputs<'a> {
     pub package_dir: Option<&'a Path>,
     /// Root of storage scopes.
     pub data_dir: Option<&'a Path>,
-    /// Resource limits of every invocation. The CPU time is set for each one
-    /// from its deadline.
+    /// Resource limits of every invocation. The deadline of each one can lower
+    /// the CPU time further.
     pub limits: ResourceLimits,
 }
 
@@ -520,6 +521,38 @@ fn gpu_device_nodes() -> Vec<PathBuf> {
     v
 }
 
+/// The lower of two limits; `None` is no limit.
+fn tighter(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The limits of the node.
+fn node_limits(config: &NativeConfig) -> ResourceLimits {
+    ResourceLimits {
+        address_space_bytes: config.memory_limit_bytes,
+        cpu_time_secs: None,
+        open_files: ResourceLimits::default().open_files,
+        max_processes: config.max_processes,
+        max_file_bytes: config.max_file_bytes,
+    }
+}
+
+/// `node`, made tighter where the manifest asks for less.
+fn effective_limits(node: &ResourceLimits, manifest: &PluginLimits) -> ResourceLimits {
+    // `PluginLimits` holds at most 2^20 MiB, so the shift loses nothing.
+    let bytes = |mib: Option<u64>| mib.map(|m| m << 20);
+    ResourceLimits {
+        address_space_bytes: tighter(node.address_space_bytes, bytes(manifest.memory_mb)),
+        cpu_time_secs: tighter(node.cpu_time_secs, manifest.cpu_time_secs),
+        open_files: node.open_files,
+        max_processes: tighter(node.max_processes, manifest.max_processes),
+        max_file_bytes: tighter(node.max_file_bytes, bytes(manifest.max_file_mb)),
+    }
+}
+
 /// What `limits` mean for a plugin with `plan`, for the log. Nothing in it
 /// differs between two plugins with the same plan and limits.
 ///
@@ -609,6 +642,7 @@ impl NativePlugin {
         bytes: &[u8],
         package_dir: Option<&Path>,
         grants: &[GrantedCapability],
+        limits: &PluginLimits,
         config: &NativeConfig,
     ) -> Result<Self, NativeError> {
         // Scopes are granted without following links, so resolve the trusted
@@ -617,13 +651,8 @@ impl NativePlugin {
         let package_dir = package_dir.as_deref();
         let data_dir = config.data_dir.as_deref().map(resolve_trusted);
 
-        let limits = ResourceLimits {
-            address_space_bytes: config.memory_limit_bytes,
-            cpu_time_secs: None,
-            open_files: ResourceLimits::default().open_files,
-            max_processes: config.max_processes,
-            max_file_bytes: config.max_file_bytes,
-        };
+        let node = node_limits(config);
+        let limits = effective_limits(&node, limits);
 
         // Plan against a placeholder binary path first: the decision depends
         // only on the capabilities and the host, and refusing must not leave
@@ -696,7 +725,7 @@ impl NativePlugin {
             );
         }
         if !config.limits_logged.swap(true, Ordering::Relaxed) {
-            let (complete, text) = describe_limits(&profile.limits, &plan, &config.groups);
+            let (complete, text) = describe_limits(&node, &plan, &config.groups);
             if complete {
                 tracing::info!("limits of native plugins: {text}");
             } else {
@@ -727,7 +756,8 @@ impl NativePlugin {
         &self.plan
     }
 
-    /// The sandbox profile (without the per-invocation CPU limit).
+    /// The sandbox profile. Its CPU limit is the one of the manifest; each
+    /// invocation has a second one from its deadline.
     pub fn profile(&self) -> &SandboxProfile {
         &self.profile
     }
@@ -764,7 +794,10 @@ impl NativePlugin {
             drop_missing_grant(&mut profile, &docker_socket());
             // CPU seconds track the wall-clock deadline (plus one second of
             // slack); the deadline itself is enforced by the supervisor.
-            profile.limits.cpu_time_secs = Some(timeout_ms.div_ceil(1000).saturating_add(1));
+            profile.limits.cpu_time_secs = tighter(
+                profile.limits.cpu_time_secs,
+                Some(timeout_ms.div_ceil(1000).saturating_add(1)),
+            );
             // One proxy per invocation; it ends with the plugin.
             let (_proxy, child) = match self.plan.network {
                 NetworkIsolation::Scoped(enforcement) => enforcement.mode(),
@@ -899,13 +932,65 @@ mod tests {
             ..NativeConfig::default()
         };
         for dir in [at, "/sys", "/"] {
-            let err = NativePlugin::prepare(&pid(), b"\x7fELF", Some(Path::new(dir)), &[], &config)
-                .unwrap_err()
-                .to_string();
+            let err = NativePlugin::prepare(
+                &pid(),
+                b"\x7fELF",
+                Some(Path::new(dir)),
+                &[],
+                &PluginLimits::default(),
+                &config,
+            )
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("ENTANGLE-E0704"), "{dir}: {err}");
             assert!(err.contains("cgroup file system"), "{dir}: {err}");
         }
         assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
+    }
+
+    /// The lower limit holds, whoever set it, and a manifest that asks for more
+    /// than the node gives gets what the node gives.
+    #[test]
+    fn a_manifest_only_makes_the_limits_tighter() {
+        let node = node_limits(&NativeConfig {
+            memory_limit_bytes: Some(1000 << 20),
+            max_processes: Some(100),
+            max_file_bytes: Some(50 << 20),
+            ..NativeConfig::default()
+        });
+        assert_eq!(effective_limits(&node, &PluginLimits::default()), node);
+        let limits = |memory_mb, cpu_time_secs, max_processes, max_file_mb| {
+            let l = effective_limits(
+                &node,
+                &PluginLimits {
+                    memory_mb: Some(memory_mb),
+                    cpu_time_secs: Some(cpu_time_secs),
+                    max_processes: Some(max_processes),
+                    max_file_mb: Some(max_file_mb),
+                },
+            );
+            (
+                l.address_space_bytes.unwrap() >> 20,
+                l.cpu_time_secs.unwrap(),
+                l.max_processes.unwrap(),
+                l.max_file_bytes.unwrap() >> 20,
+            )
+        };
+        assert_eq!(limits(999, 5, 99, 49), (999, 5, 99, 49));
+        assert_eq!(limits(1001, 5, 101, 51), (1000, 5, 100, 50));
+        let free = ResourceLimits {
+            max_processes: None,
+            ..node
+        };
+        let some = PluginLimits {
+            max_processes: Some(7),
+            ..PluginLimits::default()
+        };
+        assert_eq!(effective_limits(&free, &some).max_processes, Some(7));
+        // The CPU time is the lower one of the manifest and the deadline.
+        assert_eq!(tighter(Some(20), Some(31)), Some(20));
+        assert_eq!(tighter(Some(20), Some(6)), Some(6));
+        assert_eq!(tighter(None, None), None);
     }
 
     #[test]
@@ -1124,6 +1209,7 @@ mod tests {
             b"\x7fELF",
             Some(&link_home.join("pkg")),
             &grants,
+            &PluginLimits::default(),
             &config,
         ) {
             Ok(p) => p,

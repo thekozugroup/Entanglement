@@ -91,7 +91,8 @@ async fn ask(kernel: &Kernel, id: &entangle_types::plugin_id::PluginId, request:
     String::from_utf8(out).unwrap().parse().unwrap()
 }
 
-/// `RLIMIT_AS`, `RLIMIT_FSIZE`.
+/// `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE`.
+const CPU: u32 = 0;
 const ADDRESS_SPACE: u32 = 9;
 const FILE_SIZE: u32 = 1;
 
@@ -118,6 +119,39 @@ async fn the_limits_of_the_node_reach_the_process() {
         // Root, and no group with the pids controller.
         assert_eq!(ask(&kernel, &id, "threads:20").await, 20);
     }
+}
+
+/// The manifest lowers the limits of the node and cannot raise them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_manifest_makes_the_limits_tighter() {
+    let node = Node::new();
+    let kernel = node.kernel(NativeConfig::default());
+    let table = "\n[limits]\nmemory-mb = 600\nmax-file-mb = 1048576\ncpu-time-secs = 3\n\
+                 max-processes = 4\n";
+    let id = kernel
+        .load_plugin_from_dir(&node.package("modest", table))
+        .await
+        .unwrap();
+    let limit = |n: u32| format!("getrlimit:{n}");
+    assert_eq!(ask(&kernel, &id, &limit(ADDRESS_SPACE)).await, 600 << 20);
+    assert_eq!(ask(&kernel, &id, &limit(FILE_SIZE)).await, 4096 << 20);
+    // The deadline of these calls is a minute.
+    assert_eq!(ask(&kernel, &id, &limit(CPU)).await, 3);
+    let started = ask(&kernel, &id, "threads:20").await;
+    let nproc = kernel.native_sandbox(&id).unwrap().nproc;
+    assert_eq!(started, if nproc { 3 } else { 20 });
+
+    for (name, table) in [
+        ("zero", "\n[limits]\nmax-processes = 0\n"),
+        ("typo", "\n[limits]\nmax_processes = 5\n"),
+    ] {
+        let err = kernel
+            .load_plugin_from_dir(&node.package(name, table))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("ENTANGLE-E0967"), "{err}");
+    }
+    assert_eq!(kernel.list_plugins(), [id]);
 }
 
 /// Each call has a group, which is gone after the call; and when no group can

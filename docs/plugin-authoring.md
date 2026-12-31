@@ -645,6 +645,31 @@ granted gets status 403 with `ENTANGLE-E0676`, or SOCKS5 reply 2. An operator
 who denies `net.lan` or `net.wan` (`[security] deny_capabilities`) denies a
 native plugin both.
 
+**Limits.** Every call has limits on memory, CPU time, processes and the size of
+each file it writes; the operator sets them (`docs/operations.md` §12, "Resource
+limits"). A manifest can say that the plugin needs less:
+
+```toml
+[limits]
+memory-mb = 512        # 1 to 1048576, MiB
+cpu-time-secs = 20     # 1 to 86400, for each call
+max-processes = 32     # 1 to 65536, threads count
+max-file-mb = 100      # 1 to 1048576, each file, MiB
+```
+
+Each key is optional, and the lower of this value and the node's holds. A value
+above the node's limit is allowed and has no effect. The table is for native
+plugins: a wasm plugin that has it is refused, because this version does not
+apply it there. An unknown key or a value out of range is refused by `plugins
+build`, `plugins verify`, at install and at load (`ENTANGLE-E0967`). A node that is
+older than the table ignores it and applies its own limits.
+
+On a host with a control group for the daemon the memory and the CPU time are
+those of all processes of a call together, so test a plugin that starts helpers
+with that in mind. `RLIMIT_AS` counts reserved address space, not used memory:
+a runtime that reserves a lot at its start needs a higher `memory-mb` than its
+memory use suggests.
+
 Native plugins are refused on hosts with no sandbox primitive, and operators
 can disable them entirely with `[security] max_tier_allowed = 3` (or tier 5
 alone with `= 4`).
@@ -677,6 +702,8 @@ alone with `= 4`).
 | `identity key not found at ~/.entangle/identity.key` | `entangle init` |
 | `ENTANGLE-E0814: package verification failed` on `install oci://` | the signer is not in your keyring (`ENTANGLE-E0101`) or the package was altered; the registry is irrelevant |
 | `ENTANGLE-E0507: runtime kind mismatch` | the artifact is not what `runtime` says (an executable shipped as wasm, or the reverse); rebuild with `entangle plugins build` |
+| `ENTANGLE-E0967: invalid [limits]` | fix the key or the value; for a wasm plugin remove the table (see [Native plugins](#native-tier-45-plugins)) |
+| `ENTANGLE-E0968` / `E0991` when invoking a native plugin | it used up its CPU time or its memory, all its processes together; raise the value in `[limits]`, or ask the operator (`[native]` in config.toml) |
 | `ENTANGLE-E0700` / `E0701` when loading a native plugin | the host has no OS sandbox (or cannot take the network away); see `entangle doctor` and `docs/operations.md` §12 |
 
 ## Reference

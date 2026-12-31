@@ -560,6 +560,7 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0948` | `plugins install <pack> --trust-pack-keys`: the fingerprints given are not exactly the pack's keys that your keyring lacks. Nothing was installed (§13). |
 | `ENTANGLE-E0949` | `plugins install --out <DIR>`: `DIR` exists and is not a plugin package directory (nor empty); installing would replace it. Nothing was written (§13). |
 | `ENTANGLE-E0947` | `plugins install oci://…`: the repository is pinned to another publisher (`~/.entangle/oci-publishers.toml`); `--publisher <FP>` re-pins it. Also: that file is unreadable or malformed (§13). |
+| `ENTANGLE-E0967` | The `[limits]` table of a plugin's manifest has an unknown key, a value of the wrong type or out of range, or belongs to a wasm plugin. Refused by `plugins build` and `verify`, at install and at load; see [plugin-authoring.md](plugin-authoring.md#native-tier-45-plugins). |
 | `ENTANGLE-E0968` | All processes of one call of a native plugin together used up its CPU time, and were killed. The limit is the deadline of the call plus one second, or less if the manifest says so (§12). |
 | `ENTANGLE-E0969` | The control group of one call of a native plugin could not be made or limited, so the call was not started; or its CPU time could not be read any more, so it was killed. The message names the step. A fault of this node, not of the plugin (§12). |
 | `ENTANGLE-E0990` | A limit in `[native]` of `config.toml` is out of range. The message names the key and the range; the daemon does not start, and a local kernel is not made (§12). |
@@ -1251,7 +1252,11 @@ three come from `[native]` in `config.toml` (§2).
 | CPU time | deadline of the call plus 1 s | each process; a child starts at zero | the same, and all processes together |
 | end of the call | | the process group is killed | every process is killed, whatever it did to leave the process group |
 
-When the plugin is loaded for the first time the daemon logs one line that begins
+The manifest of a plugin can lower the first four limits with a `[limits]` table, for
+that plugin only ([plugin-authoring.md](plugin-authoring.md#native-tier-45-plugins));
+it cannot raise them.
+
+When a native plugin is loaded for the first time the daemon logs one line that begins
 with `limits of native plugins:`. It says which of these hold here and why not
 more, and is a warning unless a control group limits processes and memory. A
 plugin whose processes are not limited at all has `number of processes NOT
