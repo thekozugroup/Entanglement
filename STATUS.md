@@ -19,7 +19,8 @@ tagged or released.
 
 What these numbers do not cover:
 
-- Later commits on this branch changed only documents.
+- The code changed after `6080554`. The complete check of the newer code is running,
+  and this table is updated when it has ended.
 - All results come from Linux. Continuous integration on macOS and on ARM has
   not run on this branch.
 - Independent reviewers have read all work merged up to `e730112`, and their
