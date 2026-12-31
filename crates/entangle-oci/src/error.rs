@@ -66,7 +66,9 @@ pub enum OciError {
     InvalidManifest(String),
 
     /// `ENTANGLE-E0806` — a media type or artifact type is not the expected one.
-    #[error("ENTANGLE-E0806: unexpected media type for {what}: expected {expected}, got {actual}")]
+    #[error(
+        "ENTANGLE-E0806: unexpected media type for {what}: expected {expected}, got {actual:?}"
+    )]
     WrongMediaType {
         /// Which field was checked.
         what: String,

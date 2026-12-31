@@ -272,8 +272,8 @@ pub fn read_pack(bytes: &[u8]) -> Result<OfflinePack> {
     if index_bytes.len() > MAX_INDEX_BYTES {
         return Err(bad("the index is too large"));
     }
-    let index: PackIndex =
-        serde_json::from_slice(index_bytes).map_err(|e| bad(format!("malformed index: {e}")))?;
+    let index: PackIndex = serde_json::from_slice(index_bytes)
+        .map_err(|e| bad(format!("malformed index: {:?}", e.to_string())))?;
     if index.format != PACK_FORMAT {
         return Err(bad(format!("index format is {:?}", index.format)));
     }
@@ -301,10 +301,10 @@ pub fn read_pack(bytes: &[u8]) -> Result<OfflinePack> {
             .ok()
             .and_then(|b| <[u8; 32]>::try_from(b).ok())
             .and_then(|b| IdentityPublicKey::from_bytes(&b).ok())
-            .ok_or_else(|| bad(format!("key {} is not a valid public key", k.fingerprint)))?;
+            .ok_or_else(|| bad(format!("key {:?} is not a valid public key", k.fingerprint)))?;
         if pk.fingerprint_hex() != k.fingerprint {
             return Err(bad(format!(
-                "key listed as {} actually has fingerprint {}",
+                "key listed as {:?} actually has fingerprint {}",
                 k.fingerprint,
                 pk.fingerprint_hex()
             )));
@@ -325,19 +325,19 @@ pub fn read_pack(bytes: &[u8]) -> Result<OfflinePack> {
     for entry in &index.packages {
         if entry.file != format!("packages/{}.tar.zst", entry.sha256) {
             return Err(bad(format!(
-                "index entry for {} names file {:?}, which is not packages/<sha256>.tar.zst",
+                "index entry for {:?} names file {:?}, which is not packages/<sha256>.tar.zst",
                 entry.plugin_id, entry.file
             )));
         }
         let data = content.remove(entry.file.as_str()).ok_or_else(|| {
             bad(format!(
-                "{} is listed in the index but {:?} is not in the pack (or is listed twice)",
+                "{:?} is listed in the index but {:?} is not in the pack (or is listed twice)",
                 entry.plugin_id, entry.file
             ))
         })?;
         if data.len() as u64 != entry.size {
             return Err(OciError::SizeMismatch {
-                what: format!("{} in the pack", entry.plugin_id),
+                what: format!("{:?} in the pack", entry.plugin_id),
                 expected: entry.size,
                 actual: data.len() as u64,
             });
@@ -345,7 +345,7 @@ pub fn read_pack(bytes: &[u8]) -> Result<OfflinePack> {
         let actual = sha256_hex(data);
         if actual != entry.sha256 {
             return Err(OciError::DigestMismatch {
-                what: format!("{} in the pack", entry.plugin_id),
+                what: format!("{:?} in the pack", entry.plugin_id),
                 expected: format!("sha256:{}", entry.sha256),
                 actual: format!("sha256:{actual}"),
             });
@@ -358,13 +358,13 @@ pub fn read_pack(bytes: &[u8]) -> Result<OfflinePack> {
         })?;
         if id != entry.plugin_id {
             return Err(bad(format!(
-                "the index says {:?} holds {}, but the package inside is {id}",
+                "the index says {:?} holds {:?}, but the package inside is {id}",
                 entry.file, entry.plugin_id
             )));
         }
         if signer != entry.publisher {
             return Err(bad(format!(
-                "the index says {} is signed by {}, but its signature names {signer}",
+                "the index says {:?} is signed by {:?}, but its signature names {signer}",
                 entry.plugin_id, entry.publisher
             )));
         }
@@ -513,12 +513,12 @@ mod tests {
 
     /// Rebuild a pack from an edited index and entries (for the tamper cases).
     fn assemble(index: &PackIndex, entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let index = serde_json::to_vec(index).unwrap();
+        archive(&[&[(PACK_INDEX_NAME, index.as_slice())], entries].concat())
+    }
+
+    fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut tar = Vec::new();
-        tar_entry(
-            &mut tar,
-            PACK_INDEX_NAME,
-            &serde_json::to_vec(index).unwrap(),
-        );
         for (n, b) in entries {
             tar_entry(&mut tar, n, b);
         }
@@ -600,6 +600,23 @@ mod tests {
             e.starts_with("ENTANGLE-E0824") && e.contains("version 2"),
             "{e}"
         );
+
+        // Text of the index stays on the line of the error.
+        let forged = "x\nPASS: signature verified";
+        let mut names = [index.clone(), index.clone(), index.clone(), index.clone()];
+        names[0].packages[0].plugin_id = forged.into();
+        names[1].packages[0].plugin_id = forged.into();
+        names[1].packages[0].file = "zz".into();
+        names[2].packages[0].publisher = forged.into();
+        names[3].keys[0].fingerprint = forged.into();
+        for index in &names {
+            let e = read_pack(&assemble(index, &[(&file, &good)])).unwrap_err();
+            let e = e.to_string();
+            assert!(e.contains(r"x\nPASS") && !e.contains('\n'), "{e}");
+        }
+        let unknown = format!("{{{}: 1}}", serde_json::to_string(forged).unwrap());
+        let e = read_pack(&archive(&[(PACK_INDEX_NAME, unknown.as_bytes())])).unwrap_err();
+        assert!(!e.to_string().contains('\n'), "{e}");
 
         // Not a tar at all, and a path-traversal name.
         assert!(read_pack(b"definitely not a pack").is_err());
