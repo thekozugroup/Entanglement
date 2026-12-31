@@ -602,7 +602,7 @@ Biscuits unchanged in semantics. Two additions:
 
 - **Revocation gossip** as above (§6.5).
 
-- **Datalog complexity mitigation:** Entanglement ships a curated set of biscuit *templates* (`mesh.peer`, `compute.gpu-job`, `agent.session`) in the SDK. Plugin authors compose templates rather than writing Datalog from scratch. Power-users can drop to raw Datalog. Acknowledged: this caps expressiveness in exchange for debuggability —. *Implementation note (deviation): raw Datalog in tokens is not accepted. The per-request verifier (`entangle_biscuits::templates`) accepts only the facts of the templates. The verifiers for direct grants and bridge tokens (`entangle_biscuits::verifier`, `::bridge`) refuse rules, unknown facts, `trusting` scopes and third-party blocks (`ENTANGLE-E0130`); they evaluate checks over `time`, the only fact this node states, and refuse checks over anything else.*
+- **Datalog complexity mitigation:** Entanglement ships a curated set of biscuit *templates* (`mesh.peer`, `compute.gpu-job`, `agent.session`) in the SDK. Plugin authors compose templates rather than writing Datalog from scratch. Power-users can drop to raw Datalog. Acknowledged: this caps expressiveness in exchange for debuggability —. *Implementation note (deviation): raw Datalog in tokens is not accepted. The per-request verifier (`entangle_biscuits::templates`) accepts only the facts of the templates and refuses third-party blocks (`ENTANGLE-E0461`). The verifiers for direct grants and bridge tokens (`entangle_biscuits::verifier`, `::bridge`) refuse rules, unknown facts, `trusting` scopes and third-party blocks (`ENTANGLE-E0130`); they evaluate checks over `time`, the only fact this node states, and refuse checks over anything else.*
 
 ### 6.7 ALPN multiplexing
 
