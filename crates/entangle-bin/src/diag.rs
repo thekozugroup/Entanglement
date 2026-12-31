@@ -6,7 +6,7 @@
 //! every paired peer, each path a transport currently knows (mDNS sighting,
 //! iroh address-book entry, tailscale candidate) and how remote dispatch
 //! picks among them (the order it would try, what it skips and why, and the
-//! transport it last used). With `probe`, it also measures a round trip on
+//! transport it last used), and what placement knows about it as a worker. With `probe`, it also measures a round trip on
 //! every path that can carry one.
 //!
 //! # How a probe works
@@ -164,6 +164,8 @@ pub async fn mesh_report(
         .as_ref()
         .is_some_and(|r| r.transports().contains(&TransportKind::Local));
 
+    let workers = state.worker_pool.snapshot(state.dispatcher.worker_ttl);
+
     let mut peers = Vec::with_capacity(trusted.len());
     // (peer index, path index, future) for probes, collected then joined.
     let mut probes = tokio::task::JoinSet::new();
@@ -263,6 +265,12 @@ pub async fn mesh_report(
             }
         }
         let route = router.as_ref().map(|r| route_of(r, &tp.peer_id));
+        let worker = workers.get(&tp.peer_id).map(|worker| {
+            let sighted = sightings
+                .get(&tp.peer_id)
+                .is_some_and(|seen| crate::worker_feed::worker_info_from_sighting(seen).is_some());
+            crate::capabilities::diag_peer(worker, sighted)
+        });
         peers.push(DiagPeer {
             peer_id: tp.peer_id.to_hex(),
             display_name: tp.display_name.clone(),
@@ -274,6 +282,7 @@ pub async fn mesh_report(
             .into(),
             paths,
             route,
+            worker,
         });
     }
 
@@ -307,6 +316,10 @@ pub async fn mesh_report(
             .count(),
         probed: probe,
         peer_store_error: state.peer_store.check().err().map(|e| e.to_string()),
+        local_worker: diag
+            .node
+            .as_ref()
+            .map(|node| crate::capabilities::diag_local(node, &state.worker_pool)),
     }
 }
 

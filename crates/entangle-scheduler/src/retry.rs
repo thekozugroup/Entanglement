@@ -18,13 +18,19 @@
 //!   knows an address for it any more ([`RouteError::NoRoute`], `E0430`).
 //!   Nothing was delivered.
 //!
-//! Streams have three more causes ([`RetryCause::Stalled`],
-//! [`RetryCause::Busy`], [`RetryCause::Refused`]; see
-//! [`crate::stream::supervise`]). One-shot dispatch does not use them.
+//! A worker that does not have the plugin loaded any more did no work
+//! ([`RetryCause::Refused`]). The task moves on at once to another node that
+//! may have it, without a backoff and without using up an attempt, asks each
+//! node at most once, and stops after
+//! [`MAX_REFUSALS`](crate::dispatcher::MAX_REFUSALS) moves. If no node is
+//! left it fails with `ENTANGLE-E0404`, which names them.
+//!
+//! Streams have two more causes ([`RetryCause::Stalled`],
+//! [`RetryCause::Busy`]; see [`crate::stream::supervise`]), and there a
+//! refusal uses up an attempt. One-shot dispatch does not use them.
 //!
 //! Everything else is final and is never retried: an answer from the worker
-//! — a plugin error (`Execution`), a plugin that is not loaded, a policy
-//! refusal (`PolicyHashMismatch`, `PolicyMutation`), a capability-token
+//! — a plugin error (`Execution`), a policy refusal (`PolicyHashMismatch`, `PolicyMutation`), a capability-token
 //! refusal (`CapabilityRequired`, `CapabilityRejected`), `NotAuthorized`,
 //! `DuplicateTask`, `Internal` —, an integrity failure on the submitter
 //! (oversized output, policy-hash mismatch), an answer that could not be
@@ -40,24 +46,27 @@
 //!
 //! # Where a retry goes
 //!
-//! To a different live worker when one is eligible (resources fit,
-//! reputation not `Excluded` for the policy, on a `TrustedExecutor`
-//! allowlist when there is one), best placement rank first; never to a
+//! To a different node when one is eligible (resources fit, plugin loaded or
+//! not known to be missing, reputation not `Excluded` for the policy, on a
+//! `TrustedExecutor` allowlist when there is one), in the order of
+//! [`crate::reserve`]; this node is one of them
+//! ([`Dispatcher::with_local`](crate::Dispatcher::with_local)). Never to a
 //! worker that already holds a replica of the same replicated task, nor to
 //! one this replica already tried. A single-replica task whose worker was
 //! lost after the request was sent may go back to the same worker when no
 //! other is eligible (it may have restarted) and it still is eligible when
 //! the backoff ends; an unreachable worker is never retried. The target is
 //! chosen after the backoff, so a worker excluded or removed from the pool
-//! meanwhile is not used. Every retry is a new request with a fresh task id and a
-//! fresh per-attempt capability token.
+//! meanwhile is not used. Every retry is a new request with a fresh task id and
+//! a fresh per-attempt capability token.
 //!
 //! # Speculative execution
 //!
 //! See [`SpeculationConfig`]: when a remote attempt runs past a threshold, a
-//! backup copy starts on another eligible worker (same rules as a retry);
-//! the first **valid** result wins and the other copy is cancelled with a
-//! `Cancel` control frame. For a replicated policy a backup only ever
+//! backup copy starts on another eligible node (same rules as a retry) that
+//! has a free task slot. An attempt on this node gets no backup copy. The first
+//! **valid** result wins and the other copy is cancelled with a `Cancel`
+//! control frame. For a replicated policy a backup only ever
 //! replaces the slow replica — it never adds a vote.
 //!
 //! [`RouteError::Failed`]: crate::transport::RouteError::Failed

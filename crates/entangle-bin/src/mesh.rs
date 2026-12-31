@@ -26,7 +26,9 @@ use entangle_mesh_local::{DiscoveryEvent, PeerSeen};
 use entangle_peers::PeerStore;
 use entangle_runtime::Kernel;
 use entangle_scheduler::capability::CapabilityGate;
-use entangle_scheduler::{PeerDirectory, RemoteTaskServer, StreamServer, TransportKind};
+use entangle_scheduler::{
+    NodeCapabilities, PeerDirectory, RemoteTaskServer, StreamServer, TransportKind,
+};
 use entangle_signing::IdentityKeyPair;
 use entangle_types::peer_id::PeerId;
 
@@ -40,6 +42,17 @@ pub struct SchedulerServers {
     pub tasks: Arc<RemoteTaskServer>,
     /// Streaming tasks (`entangle/stream/1`).
     pub streams: Arc<StreamServer>,
+}
+
+impl SchedulerServers {
+    /// Let the task server tell the peers that may submit work what this node
+    /// can run and how busy it is.
+    #[must_use]
+    pub fn with_capabilities(mut self, node: Arc<NodeCapabilities>) -> Self {
+        // A clone shares the running tasks with the original.
+        self.tasks = Arc::new((*self.tasks).clone().with_capabilities(node));
+        self
+    }
 }
 
 /// Build the task and stream servers, both gated on `store` (see

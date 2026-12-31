@@ -7,10 +7,16 @@ use entangle_types::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use entangle_types::plugin_id::PluginId;
+// The age of an entry and of a report, in time that tests can pause.
+use tokio::time::Instant as Clock;
+
 use crate::remote::PeerAllowlist;
+use crate::report::{slots_for, PluginState, WorkerReport};
 
 /// Hardware capability advertisement from a worker peer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,7 +37,9 @@ pub struct WorkerInfo {
     pub network_bandwidth_bps: u64,
     /// Round-trip latency to the local node in milliseconds.
     pub rtt_ms: u32,
-    /// Current load: 0.0 = idle, 1.0 = saturated.
+    /// Load: tasks running there divided by its task slots. The pool
+    /// computes it ([`WorkerPool::live`]); what a source writes here is added
+    /// to it until the worker has given a report.
     pub load: f32,
     /// Wall-clock cost factor (e.g., 1.0 = local desktop, 5.0 = metered cell).
     pub cost: f32,
@@ -87,9 +95,24 @@ impl WorkerInfo {
 /// the tailnet), and the constant is used again once there is none. A
 /// probe that got no answer is recorded as the probe timeout, so the
 /// constant stands only for a worker not yet probed.
+///
+/// # Two descriptions of a worker
+///
+/// An entry holds what a source said about the worker
+/// ([`WorkerPool::upsert`]: an mDNS record, or a default) and, apart from it,
+/// what the worker said about itself ([`WorkerPool::set_report`], fed by
+/// [`ReportPoller`](crate::report_poll::ReportPoller)). A new record of a
+/// source never touches the report. Once there is a report, the hardware and
+/// the cost come from it for as long as the worker is in the pool, also when
+/// the report is old: hardware does not change, and an mDNS record is not
+/// authenticated. What changes quickly, the running tasks and the plugins,
+/// counts only while the report is younger than [`REPORT_MAX_AGE`].
+///
+/// The pool also counts the attempts that this node has running on each
+/// worker ([`Reservation`]).
 #[derive(Clone)]
 pub struct WorkerPool {
-    inner: Arc<RwLock<HashMap<PeerId, (WorkerInfo, Instant)>>>,
+    pub(crate) inner: Arc<RwLock<Inner>>,
     /// Hard cap on the number of distinct workers retained. Prevents an
     /// unauthenticated peer from flooding the pool with fresh identities.
     max_workers: usize,
@@ -98,6 +121,226 @@ pub struct WorkerPool {
     measured: Arc<RwLock<HashMap<PeerId, (u32, Instant)>>>,
     /// Who may be given work, asked on every [`WorkerPool::live`].
     allowlist: Option<Arc<dyn PeerAllowlist>>,
+    /// Told when a worker should be asked for its report soon.
+    pub(crate) ask_soon: Arc<tokio::sync::Notify>,
+}
+
+/// How long a report says which plugins a worker has and what it runs.
+pub const REPORT_MAX_AGE: Duration = Duration::from_secs(60);
+
+/// How long the pool remembers that a worker refused a plugin.
+const REFUSAL_MAX_AGE: Duration = Duration::from_secs(60);
+
+/// The most refused plugins remembered for one worker.
+const MAX_REFUSALS: usize = 256;
+
+/// What the pool's lock protects.
+#[derive(Default)]
+pub(crate) struct Inner {
+    pub(crate) workers: HashMap<PeerId, Entry>,
+    /// Attempts of this node per node, this one included. A counter stays
+    /// while a [`Reservation`] holds it, also when the worker leaves the pool
+    /// and returns. It is cloned only under the write lock.
+    held: HashMap<PeerId, Arc<AtomicU32>>,
+    /// The number of reports received.
+    reports: u64,
+}
+
+/// One worker.
+pub(crate) struct Entry {
+    source: WorkerInfo,
+    pub(crate) at: Clock,
+    pub(crate) status: ReportStatus,
+    pub(crate) report: Option<HeldReport>,
+    /// Plugins the worker refused as not loaded, and when.
+    refused: HashMap<PluginId, Clock>,
+    /// It should be asked for a report before its turn.
+    pub(crate) wanted: bool,
+}
+
+pub(crate) struct HeldReport {
+    pub(crate) report: Arc<WorkerReport>,
+    pub(crate) at: Clock,
+    pub(crate) revision: u64,
+    /// The running tasks in it that this node did not send.
+    foreign: u32,
+}
+
+/// What the last question for a report came to.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ReportStatus {
+    /// Not asked yet.
+    #[default]
+    None,
+    /// It sent a report.
+    Current,
+    /// It speaks the protocol but does not give reports.
+    Unsupported,
+    /// It speaks this other version of the protocol, so it runs no task of
+    /// this node.
+    OtherVersion(u16),
+    /// It does not accept work from this node.
+    NotAuthorized,
+    /// It did not answer, or not with a valid report.
+    Failed,
+}
+
+impl ReportStatus {
+    /// Stable label for `diag/mesh`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Current => "current",
+            Self::Unsupported => "unsupported",
+            Self::OtherVersion(_) => "other-version",
+            Self::NotAuthorized => "not-authorized",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Whether the worker runs no task of this node whatever it has.
+    pub const fn refuses_tasks(self) -> bool {
+        matches!(self, Self::OtherVersion(_) | Self::NotAuthorized)
+    }
+}
+
+impl Entry {
+    fn new(source: WorkerInfo) -> Self {
+        Self {
+            source,
+            at: Clock::now(),
+            status: ReportStatus::None,
+            report: None,
+            refused: HashMap::new(),
+            wanted: false,
+        }
+    }
+
+    /// The report, while it still says what runs and which plugins there are.
+    fn fresh(&self) -> Option<&HeldReport> {
+        self.report
+            .as_ref()
+            .filter(|r| r.at.elapsed() < REPORT_MAX_AGE)
+    }
+
+    pub(crate) fn slots(&self) -> u32 {
+        match &self.report {
+            Some(held) => held.report.task_slots.max(1),
+            None => slots_for(self.source.cpu_cores),
+        }
+    }
+
+    /// Tasks running there, `held` of them from this node.
+    pub(crate) fn occupied(&self, held: u32) -> u32 {
+        held.saturating_add(self.fresh().map_or(0, |r| r.foreign))
+    }
+
+    /// The description for placement.
+    pub(crate) fn info(&self, held: u32) -> WorkerInfo {
+        let mut info = self.source.clone();
+        if let Some(held) = &self.report {
+            held.report.describe(&mut info);
+            info.load = 0.0;
+        }
+        info.load += self.occupied(held) as f32 / self.slots() as f32;
+        info
+    }
+
+    /// Whether the worker has `plugin`; a refusal lately counts more than a
+    /// report that is older than it.
+    pub(crate) fn knows(&self, plugin: &PluginId, name: &str, stream: bool) -> Knows {
+        let refused = self
+            .refused
+            .get(plugin)
+            .is_some_and(|at| at.elapsed() < REFUSAL_MAX_AGE);
+        if refused {
+            return Knows::Refused;
+        }
+        Knows::Report(match self.fresh() {
+            Some(held) => held.report.knows(name, stream),
+            None => PluginState::Unknown,
+        })
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.report.as_ref().map_or(0, |r| r.revision)
+    }
+}
+
+/// What the pool knows about a plugin on a worker.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Knows {
+    Report(PluginState),
+    Refused,
+}
+
+impl Inner {
+    pub(crate) fn held(&self, peer: &PeerId) -> u32 {
+        self.held
+            .get(peer)
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+
+    /// Count one more attempt on `peer` and forget the counters nobody uses.
+    pub(crate) fn hold(&mut self, peer: PeerId) -> Reservation {
+        self.prune_counters();
+        let count = Arc::clone(self.held.entry(peer).or_default());
+        count.fetch_add(1, Ordering::Relaxed);
+        Reservation {
+            peer,
+            count,
+            revision: self.workers.get(&peer).map_or(0, Entry::revision),
+        }
+    }
+
+    fn prune_counters(&mut self) {
+        self.held.retain(|_, count| Arc::strong_count(count) > 1);
+    }
+}
+
+/// An attempt that this node has running on a node, or is about to start.
+/// It counts towards the load of that node until it is dropped, so tasks
+/// that are placed at the same time see each other.
+#[derive(Debug)]
+#[must_use = "the place is free again when the reservation is dropped"]
+pub struct Reservation {
+    peer: PeerId,
+    count: Arc<AtomicU32>,
+    revision: u64,
+}
+
+impl Reservation {
+    /// The node.
+    pub const fn peer(&self) -> PeerId {
+        self.peer
+    }
+
+    /// The report the choice was made with (0: none), for
+    /// [`WorkerPool::forget_plugin`].
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.count.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A worker as the pool sees it ([`WorkerPool::snapshot`]).
+#[derive(Clone, Debug)]
+pub struct WorkerSnapshot {
+    /// The description placement uses.
+    pub info: WorkerInfo,
+    /// What the last question for a report came to.
+    pub status: ReportStatus,
+    /// The last report and its age.
+    pub report: Option<(Arc<WorkerReport>, Duration)>,
+    /// How many tasks it wants to run at once.
+    pub task_slots: u32,
+    /// Attempts of this node that run there.
+    pub reserved: u32,
 }
 
 /// How long a measured round-trip time stands in for the advertised one.
@@ -106,10 +349,11 @@ pub const MEASURED_RTT_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 impl Default for WorkerPool {
     fn default() -> Self {
         Self {
-            inner: Arc::new(RwLock::new(HashMap::new())),
+            inner: Arc::default(),
             max_workers: Self::DEFAULT_MAX_WORKERS,
             measured: Arc::default(),
             allowlist: None,
+            ask_soon: Arc::default(),
         }
     }
 }
@@ -126,10 +370,8 @@ impl WorkerPool {
     /// Create an empty pool with a custom `max_workers` cap.
     pub fn with_max_workers(max_workers: usize) -> Self {
         Self {
-            inner: Arc::new(RwLock::new(HashMap::new())),
             max_workers,
-            measured: Arc::default(),
-            allowlist: None,
+            ..Self::default()
         }
     }
 
@@ -151,10 +393,10 @@ impl WorkerPool {
     pub fn set_measured_rtt(&self, peer: &PeerId, rtt: Duration) -> bool {
         let ms = u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX).max(1);
         let mut inner = self.inner.write();
-        let Some((info, _)) = inner.get_mut(peer) else {
+        let Some(entry) = inner.workers.get_mut(peer) else {
             return false;
         };
-        info.rtt_ms = ms;
+        entry.source.rtt_ms = ms;
         self.measured.write().insert(*peer, (ms, Instant::now()));
         true
     }
@@ -193,17 +435,144 @@ impl WorkerPool {
             info.rtt_ms = ms;
         }
         let mut guard = self.inner.write();
-        if !guard.contains_key(&info.peer_id) && guard.len() >= self.max_workers {
+        if let Some(entry) = guard.workers.get_mut(&info.peer_id) {
+            entry.source = info;
+            entry.at = Clock::now();
+            return true;
+        }
+        if guard.workers.len() >= self.max_workers {
             return false;
         }
-        guard.insert(info.peer_id, (info, Instant::now()));
+        guard.workers.insert(info.peer_id, Entry::new(info));
+        drop(guard);
+        self.ask_soon.notify_one();
         true
+    }
+
+    /// Keep what `peer` said about itself. Returns whether it is in the pool.
+    pub fn set_report(&self, peer: &PeerId, report: WorkerReport) -> bool {
+        let mut guard = self.inner.write();
+        let own = guard.held(peer);
+        guard.reports += 1;
+        let revision = guard.reports;
+        let Some(entry) = guard.workers.get_mut(peer) else {
+            return false;
+        };
+        entry.refused.retain(|plugin, _| {
+            let name = plugin.to_string();
+            report.knows(&name, false) != PluginState::Loaded
+        });
+        entry.status = ReportStatus::Current;
+        entry.wanted = false;
+        entry.report = Some(HeldReport {
+            // The node counts every call that runs there, those of this node
+            // included.
+            foreign: report.running_tasks.saturating_sub(own),
+            report: Arc::new(report),
+            at: Clock::now(),
+            revision,
+        });
+        true
+    }
+
+    /// Keep that `peer` gave no report, and why. An answer that says there is
+    /// none removes the report it gave before; a missing answer does not.
+    pub fn set_report_status(&self, peer: &PeerId, status: ReportStatus) {
+        let mut guard = self.inner.write();
+        if let Some(entry) = guard.workers.get_mut(peer) {
+            entry.status = status;
+            entry.wanted = false;
+            if matches!(
+                status,
+                ReportStatus::Unsupported | ReportStatus::OtherVersion(_)
+            ) {
+                entry.report = None;
+            }
+        }
+    }
+
+    /// `peer` refused a task because `plugin` is not loaded there: do not
+    /// choose it for this plugin for a minute, and ask it for a new report.
+    /// `revision` is the report the choice was made with
+    /// ([`Reservation::revision`]); a newer one is believed instead.
+    pub fn forget_plugin(&self, peer: &PeerId, plugin: &PluginId, revision: u64) {
+        let mut guard = self.inner.write();
+        let Some(entry) = guard.workers.get_mut(peer) else {
+            return;
+        };
+        if entry.revision() == revision {
+            entry.refused.retain(|_, at| at.elapsed() < REFUSAL_MAX_AGE);
+            if entry.refused.len() >= MAX_REFUSALS {
+                let oldest = entry.refused.iter().min_by_key(|(_, at)| **at);
+                if let Some(oldest) = oldest.map(|(p, _)| p.clone()) {
+                    entry.refused.remove(&oldest);
+                }
+            }
+            entry.refused.insert(plugin.clone(), Clock::now());
+        }
+        entry.wanted = true;
+        drop(guard);
+        self.ask_soon.notify_one();
+    }
+
+    /// Count an attempt on `peer`, which was chosen without
+    /// [`WorkerPool::reserve`].
+    pub fn hold(&self, peer: PeerId) -> Reservation {
+        self.inner.write().hold(peer)
+    }
+
+    /// The attempts of this node that run on `peer`.
+    pub fn reserved(&self, peer: &PeerId) -> u32 {
+        self.inner.read().held(peer)
+    }
+
+    /// Every worker as [`WorkerPool::live`] selects them, with where its
+    /// description comes from.
+    pub fn snapshot(&self, ttl: Duration) -> HashMap<PeerId, WorkerSnapshot> {
+        let mut out: HashMap<PeerId, WorkerSnapshot> = {
+            let guard = self.inner.read();
+            guard
+                .workers
+                .iter()
+                .filter(|(_, e)| e.at.elapsed() < ttl)
+                .map(|(peer, e)| {
+                    let reserved = guard.held(peer);
+                    let snapshot = WorkerSnapshot {
+                        info: e.info(reserved),
+                        status: e.status,
+                        report: e
+                            .report
+                            .as_ref()
+                            .map(|r| (Arc::clone(&r.report), r.at.elapsed())),
+                        task_slots: e.slots(),
+                        reserved,
+                    };
+                    (*peer, snapshot)
+                })
+                .collect()
+        };
+        let admitted = self.admitted(out.keys().copied());
+        out.retain(|peer, _| admitted.contains(peer));
+        out
+    }
+
+    /// Those of `peers` that may be given work. Never called under the
+    /// pool's lock, because the allowlist may read a file.
+    pub(crate) fn admitted(
+        &self,
+        peers: impl Iterator<Item = PeerId>,
+    ) -> std::collections::HashSet<PeerId> {
+        peers
+            .filter(|p| self.allowlist.as_ref().is_none_or(|a| a.is_authorized(p)))
+            .collect()
     }
 
     /// Remove a worker (peer revoked, network gone, etc.).
     pub fn remove(&self, peer_id: &PeerId) -> Option<WorkerInfo> {
         self.measured.write().remove(peer_id);
-        self.inner.write().remove(peer_id).map(|(info, _)| info)
+        let mut guard = self.inner.write();
+        guard.prune_counters();
+        guard.workers.remove(peer_id).map(|e| e.source)
     }
 
     /// Return all workers whose last update was within `ttl` and that the
@@ -213,18 +582,17 @@ impl WorkerPool {
     /// runs against this TTL-filtered slice, not the full set counted by
     /// [`WorkerPool::len`].
     pub fn live(&self, ttl: Duration) -> Vec<WorkerInfo> {
-        let now = Instant::now();
-        let mut live: Vec<WorkerInfo> = self
-            .inner
-            .read()
-            .values()
-            .filter(|(_, ts)| now.duration_since(*ts) < ttl)
-            .map(|(info, _)| info.clone())
-            .collect();
-        // After the lock is released: the allowlist may read a file.
-        if let Some(allowlist) = &self.allowlist {
-            live.retain(|w| allowlist.is_authorized(&w.peer_id));
-        }
+        let mut live: Vec<WorkerInfo> = {
+            let guard = self.inner.read();
+            guard
+                .workers
+                .iter()
+                .filter(|(_, e)| e.at.elapsed() < ttl)
+                .map(|(peer, e)| e.info(guard.held(peer)))
+                .collect()
+        };
+        let admitted = self.admitted(live.iter().map(|w| w.peer_id));
+        live.retain(|w| admitted.contains(&w.peer_id));
         live
     }
 
@@ -233,14 +601,14 @@ impl WorkerPool {
     ///
     /// For the set eligible for placement, use [`WorkerPool::live`].
     pub fn len(&self) -> usize {
-        self.inner.read().len()
+        self.inner.read().workers.len()
     }
 
     /// Whether the pool holds no workers at all (expired or not).
     ///
     /// See [`WorkerPool::len`]; the placement view is [`WorkerPool::live`].
     pub fn is_empty(&self) -> bool {
-        self.inner.read().is_empty()
+        self.inner.read().workers.is_empty()
     }
 
     /// Drop every worker whose last update is older than `ttl` and return
@@ -249,14 +617,14 @@ impl WorkerPool {
     /// The maintenance loop in `entangled` calls this on a fixed interval
     /// so stale peers don't grow the pool unboundedly.
     pub fn remove_stale(&self, ttl: Duration) -> usize {
-        let now = Instant::now();
         let mut guard = self.inner.write();
-        let before = guard.len();
-        guard.retain(|_, (_, ts)| now.duration_since(*ts) < ttl);
+        let before = guard.workers.len();
+        guard.workers.retain(|_, e| e.at.elapsed() < ttl);
+        guard.prune_counters();
         self.measured
             .write()
-            .retain(|peer, _| guard.contains_key(peer));
-        before - guard.len()
+            .retain(|peer, _| guard.workers.contains_key(peer));
+        before - guard.workers.len()
     }
 }
 

@@ -186,6 +186,8 @@ service_name = "entangled"
 | `[scheduler]` | `spot_check_probability`, `spot_check_max_concurrent` | float in 0..=1, integer 1..=1024 | `0.01`, `4` | Daemon-only. Layer-2 spot-checks of accepted `deterministic` / `semantic-equivalent` tasks (§11): the share re-run on another executor, and how many may run at once. `0` disables them; out-of-range values fail the load. (`bind`, `peers`, `relay`, `relay_urls` configure the QUIC endpoint of `local` and `iroh`, §20.) |
 | `[scheduler]` | `speculation`, `speculation_delay_ms`, `speculation_factor`, `speculation_min_samples`, `speculation_floor_ms` | `"off"`/`"fixed"`/`"median"`, integer ≥ 1, float > 1, integer, integer | `"off"`, `10000`, `3.0`, `5`, `1000` | Daemon-only (settable with `entangle config set scheduler.<key>`). Speculative backup copies of slow remote attempts (§11, *Failure handling*): `fixed` starts a backup once an attempt has run `speculation_delay_ms`; `median` once it has run `speculation_factor` × the median of that plugin's last 32 successful attempts on this node (after `speculation_min_samples`, never before `speculation_floor_ms`). **Off by default**: a backup is a second execution on another machine. |
 | `[scheduler]` | `rtt_probe_interval_secs` | integer | `60` | Daemon-only. Seconds between rounds of round-trip-time probes to live workers (at most 16 per round, 4 at a time, 2 s each); placement uses the measured RTT for 10 minutes (a probe with no answer counts as the 2 s probe timeout, so a worker that stops answering ranks behind those that answer), else — for a worker not yet probed — the advertised constant (5 ms LAN, 20 ms tailnet). `0` disables the probes. |
+| `[scheduler]` | `task_slots` | integer | `0` | Daemon-only. How many tasks this node wants to run at once, from 0 to 4096; `0` means one per whole CPU core. Peers are told, and a node without a free slot is chosen last. It is advice: a full node still runs what it is given. See §11, "Which node runs a task". A daemon of an earlier version refuses a file with this key or `cost`. |
+| `[scheduler]` | `cost` | number | `1.0` | Daemon-only. From 0 to 1000. Peers are told, and a node with a higher cost is chosen later, for example a laptop on battery or a metered machine. |
 | `[metrics]` | `enabled`, `listen`, `allow_non_loopback` | bool, `ip:port`, bool | `false`, `127.0.0.1:9464`, `false` | Prometheus scrape endpoint (§14). A non-loopback `listen` is refused (`ENTANGLE-E0656`) unless `allow_non_loopback = true`. |
 | `[telemetry.otlp]` | `enabled`, `endpoint`, `service_name`, `include_plugin_output` | bool, URL, string, bool | `false`, `http://localhost:4318`, `entangled`, `false` | OTLP/HTTP trace export (§14). `endpoint` must be `http://`; `4318` is OTLP/HTTP (`4317` is gRPC, which is not spoken). `include_plugin_output` also sends what plugins print (§14b). |
 | `[security]` | `max_tier_allowed` | integer 1–5 | `5` | Ceiling on the plugin tier the daemon will load (`Tier::Native` = 5 down to `Tier::Pure` = 1). A load above the ceiling is refused with `ENTANGLE-E0043` before anything is verified, granted or written. **`4` disables tier-5 native plugins globally; `3` disables every native plugin.** Out-of-range values (`0` or `>5`) fail to parse. |
@@ -251,6 +253,7 @@ world-writable path like `/tmp`).
 | `~/.entangle/sock.lock` | Empty file that a running daemon holds locked (`flock`) from before it reads any state until its process ends: one daemon per socket and per state directory (below). It stays after the daemon has stopped; that is not a sign of a running daemon. | `0600` | Created by `entangled run`, or by `entangle uninstall --purge`, which holds it while it works and leaves it there if it deletes nothing. If root creates a lock file (this one or `<file>.lock` of another state file), it belongs to the owner of the directory. |
 | `~/.entangle/aot/` | AOT compilation cache: `cache.key` (32-byte per-node MAC key), `<key>.cwasm` (compiled component) + `<key>.meta` (sidecar with its keyed MAC). See §24. | `0700` directory, `0600` files | Created that way by the daemon; a directory or key file with group/other bits or another owner disables the cache (`ENTANGLE-E0786`); an entry file with them is refused and deleted. |
 | `~/.entangle/plugins.state.toml` | Plugins loaded at shutdown, reloaded at the next start (§23). | `0600` | Written atomically (temp file + rename) with mode `0600` on every load, unload and reload. |
+| `~/.entangle/reputation.toml` | What this node observed about the results of its peers (§11, "Reputation"). Not part of a backup; a missing file only means that nothing was observed yet. An older daemon ignores it. | `0600` | Written atomically (temp file + rename) with mode `0600`, 5 s after a change and when the daemon stops. |
 | `~/.entangle/publishers/` | Publisher keypairs from `entangle keys gen` (`<label>.key` PEM, `<label>.pub` hex), §31. | `0700` dir, `0600` keys | Created with the mode applied at creation; an existing key is never overwritten. |
 | `~/.entangle/pairing-attempts.json` | The last 20 `entangle pair` attempts (what was tried, the outcome; no codes or tokens), read by `entangle diag pair` (§28). | `0600` | Written atomically by `entangle pair`. |
 | `~/.entangle/agent-host/install-checksums.json` | SHA-256 of your own agent config files at `entangle install`, verified by `entangle uninstall` (§30). | `0600` | Written atomically by `entangle install`. |
@@ -448,6 +451,12 @@ only), but each is still a stable, grep-able code:
 | `ENTANGLE-E0108` | The peer may not run work for this node: it is not in `peers.toml`, is an observer, or is revoked (§21a). |
 | `ENTANGLE-E0400` | Cross-node dispatch attempted but the remote transport is not implemented (Phase 2 scaffold). |
 | `ENTANGLE-E0401` | Task input exceeds the dispatcher's configured `max_input_bytes`. |
+| `ENTANGLE-E0404` | No node can run the task. The message names each node and what it lacks. Nothing was run. |
+| `ENTANGLE-E0405` | No node is known that could run the task: no worker is in the pool, and this node was not considered. |
+| `ENTANGLE-E0406` | `reputation.toml` cannot be used: it is damaged, too large, or of another version. The daemon starts without what it knew about the reputation of peers and replaces the file. It is not a trust file, so nothing is refused because of it (§11, "Reputation"). |
+| `ENTANGLE-E0409` | `reputation.toml` cannot be written. The daemon goes on and tries again every minute; a restart in the meantime forgets the observations since the last write. |
+| `ENTANGLE-E0407` | A peer sent a capability report that is not valid (damaged, too large, or with impossible values). It is ignored; the older one stays in use for 60 s. Both nodes should run the same version (§11, "Capability reports"). |
+| `ENTANGLE-E0408` | A peer gives no capability report because it runs an older version. It is placed by its mDNS record, or as a node with one core (§11). |
 | `ENTANGLE-E0410`–`E0413` | Biscuit-auth parse / mint / verify / malformed-claim failures. |
 | `ENTANGLE-E0436` | A keyring file exists but cannot be read, is not a regular file, or is larger than 4 MiB. Nothing is trusted until it is readable again; it is not treated as an empty keyring. |
 | `ENTANGLE-E0437` | A keyring file is not valid TOML, or an entry lacks a field. The message gives the line. Fix the line, or restore the file from a backup. |
@@ -809,7 +818,10 @@ Spec §7.5. The node that **submits** a task verifies it; the workers only run
 it. Both policies place their replicas on **distinct** trusted peers (best
 placement score first, skipping peers whose reputation for that policy is
 below 0.80); replicas without a remote target run on the submitter's own
-kernel.
+kernel. If this node cannot run the task (a resource or the plugin is missing),
+those replicas fail and the others decide. A task for which not even a majority
+of the replicas has a node is refused with `ENTANGLE-E0404` before anything is
+sent.
 
 * `--integrity deterministic --replicas N` — a hash quorum: a strict
   majority of the `N` outputs (`N/2 + 1`, e.g. 2 of 3) must be byte-identical
@@ -957,6 +969,116 @@ wire version`); upgrade both ends.
 
 ---
 
+### Which node runs a task
+
+Spec §7.3. This node is a candidate for its own tasks like every trusted peer.
+`entangle compute dispatch` therefore also runs a plugin that only a peer has
+loaded.
+
+**Left out** is a node that
+
+* has fewer cores, less memory, no such GPU or NPU than the task asks for, or
+  whose memory is not known when the task asks for some. This holds for this
+  node too, in every case: without a worker, without a transport, and for the
+  replicas that no worker takes. Network bandwidth never excludes a node,
+  because nothing measures it;
+* does not have the plugin loaded, as far as is known;
+* has a reputation for the integrity policy that is excluded, also when
+  `--allow` names it;
+* is not on the allowlist of a `trusted-executor` task;
+* speaks another version of the scheduler protocol, or does not trust this
+  node.
+
+**Among the others** the first difference in this list decides:
+
+1. a worker that did not answer the last question for its report comes last;
+2. a node with a free task slot comes before a full one (`[scheduler]
+   task_slots`, by default one per core);
+3. a node that has the plugin comes before one of which this is not known;
+4. among full nodes, the one with the lower load comes first;
+5. the higher score: measured round trip, share of the slots that is taken, and
+   `[scheduler] cost`;
+6. this node comes first, because nothing has to be sent;
+7. the lower peer id.
+
+So a task whose plugin is loaded here runs here while the node is not busier
+than the others, and spreads over the workers when it is. To force a task to
+another node, name it: `--integrity trusted-executor` with its peer id. Each
+task counts on its node from the moment it is placed, so tasks that start
+together do not all go to the same one.
+
+**A node that lost the plugin** since its report answers `plugin-not-loaded`.
+Nothing ran there, so the task moves on at once and this uses up none of its
+attempts. It asks each node once and stops after 8 moves, because each one
+sends the input again. The node is not asked for this plugin again for 60 s,
+unless a new report lists it.
+
+**When nobody is left** this node asks the workers for new reports, waits at
+most 2 s and at most half of the task's `timeout_ms`, and then refuses the
+task. The message names up to 16 nodes with everything that speaks against
+each:
+
+```text
+ENTANGLE-E0404: no node can run 0f3c…/upscale@1.0.0: this node: plugin not
+loaded; desk (4f12a0b3...): no GPU; attic (9a01c4d5...): 8.0 GiB memory, 16.0
+GiB asked
+```
+
+A worker that gives no reports may have the plugin, so it is tried. The input
+of a task with a mistyped plugin id can therefore reach such a peer; use
+`trusted-executor` to say who may see an input.
+
+### Reputation
+
+Spec §7.5. For each peer and each integrity policy this node keeps a score from
+0 to 1, which starts at 1. A result that is accepted raises it, a fault lowers
+it: an output over `max_output_bytes`, a wrong policy hash, disagreement with
+the majority, an output that a spot-check did not reproduce, a broken stream
+protocol. Below 0.80 the peer is excluded for that policy and gets no task, not
+even a first try. Three faults in a row are enough.
+
+* For `none` and `trusted-executor` an accepted result means only that the peer
+  answered within the limits. A single `deterministic` run (`--replicas 1`)
+  raises nothing, because nobody compared its output.
+* An exclusion ends 24 h after the last observation. The peer is then on
+  probation: one more fault excludes it again at once, and it needs several
+  good results to get above that.
+* The scores are kept in `~/.entangle/reputation.toml` over a restart. They
+  hold what this node saw itself, are never sent to anybody, and grant nothing.
+  At most 4096 are kept; the oldest go first, excluded ones last.
+* To forget them, stop the daemon, delete the file and start the daemon again.
+  Without the stop the daemon writes the file again.
+
+### Capability reports
+
+Spec §7.2. Every node asks its workers what they have and how busy they are:
+CPU cores, memory, GPU, NPU, cost, task slots, running tasks, free places for
+streams, and the loaded plugins with their digest (at most 256 plugins and
+48 KiB; the report says how many ids did not fit). A worker is asked
+
+* as soon as it is known, and then about every 20 s;
+* again at once when it refuses a task because the plugin is not loaded there;
+* only every 10 minutes when it refuses the question: it runs a version
+  without reports (`ENTANGLE-E0408` in the log, once), speaks another scheduler
+  protocol, or does not trust this node. The last two run no task of this node
+  and are left out.
+
+What a report changes:
+
+* The hardware and the cost of the worker come from the report from then on,
+  and not from mDNS, whose records are not authenticated. That stays so for as
+  long as the peer is trusted and known, also when the report is old.
+* The list of plugins and the number of running tasks count for 60 s. After
+  that they are "not known", which excludes nobody.
+* A report that is damaged or has impossible values is ignored as a whole
+  (`ENTANGLE-E0407`, a warning, once).
+
+Only a peer that is `trusted` here can ask, as for a task. The question carries
+no capability token, so a trusted peer whose token is missing or revoked still
+sees the hardware, the load and the plugin ids of this node, but cannot run
+anything. A report is what the peer says about itself; it decides where work is
+sent and nothing else. `entangle diag mesh` shows it (§14c).
+
 ### Failure handling: retries and speculative copies
 
 Spec §7.6. Every remote replica of a task runs as a *slot* that can retry and
@@ -967,10 +1089,12 @@ back up:
   (`ENTANGLE-E0432`: the worker crashed, the connection was lost, or the
   worker sent nothing for 20 s, see below), or the
   worker **could not be reached** (`E0430`, `E0431`). An answer from the worker
-  (a plugin error, a plugin that is not loaded, a policy, capability-token or
+  (a plugin error, a policy, capability-token or
   allowlist refusal), an integrity failure (oversized output, policy-hash
   mismatch) and a **timeout** (`E0331`: no answer within the task's own
-  `timeout_ms` plus 10 s for the network) are final.
+  `timeout_ms` plus 10 s for the network) are final. A worker that does not
+  have the plugin loaded any more is not a failure of the task either: it moves
+  on to another node ("Which node runs a task" above).
 * **How long a task may run** — as long as its `timeout_ms` says, on every
   transport; a worker runs no remote task for longer than 5 minutes. The
   transports' own request timeout (30 s) is for control traffic and does not
@@ -993,8 +1117,8 @@ back up:
   the dispatcher sends that attempt's worker a `Cancel` control frame and
   waits for its answer (at most 2 s) before the retry starts: only the
   connection may have been lost, and the worker may still run the copy.
-* **Where** — another eligible live worker, best placement score first,
-  never one that holds a replica of the same task and never one this replica
+* **Where** — another node that can run the task, in the order above, this
+  node included; never one that holds a replica of the same task and never one this replica
   already tried. A single-replica task lost after send may go back to the
   same worker when there is no other (it may have restarted) and it is still
   eligible; an unreachable worker is never retried. The target is chosen
@@ -1007,7 +1131,8 @@ back up:
   fresh per-attempt capability token.
 * **Speculative copies** (`[scheduler] speculation`, off by default) — a
   remote attempt still running past the threshold gets one backup copy on
-  another eligible worker (same rules). The first **valid** result (within
+  another eligible node (same rules) that has a free task slot. A task that
+  runs on this node gets none. The first **valid** result (within
   `max_output_bytes`, echoing the dispatched policy hash) wins; the other copy
   is cancelled: its request is dropped and a `Cancel` control frame tells its
   worker, which stops the run at its next await point (for a computing wasm
@@ -1650,7 +1775,7 @@ scrape_configs:
 | `entangle_rpc_requests_total` | counter | `method`, `outcome` (`ok`/`error`) | RPC requests. |
 | `entangle_rpc_request_duration_seconds` | histogram | `method` | RPC handling time. |
 | `entangle_remote_dispatch_total` | counter | `outcome`, `transport` | Tasks this node sent to a peer: `ok`, `transport_error`, `output_too_large`, `error`, or `rejected_<code>` for a peer's refusal (`rejected_not_authorized`, `rejected_plugin_not_loaded`, ...). `transport` is the one that carried it (or was being tried when it failed): `local`, `tailscale`, `iroh`, or `none` when no transport had a route. |
-| `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
+| `entangle_remote_serve_total` | counter | `outcome`, `transport` | Frames this node answered for peers: `ok`, `ack`, `report` (a capability report), or the refusal code (`not-authorized`, `plugin-not-loaded`, ...), and `abandoned` for a request whose sender was gone before it was answered. `transport` is the one the frame arrived on: `iroh` (which includes LAN dialling, `local` on the sender's side) or `tailscale`. |
 | `entangle_remote_stream_opens_total` | counter | `outcome` (`ok`, `transport_error`, `no_route`), `transport` | Streams this node opened to peers through the transport router (§20). |
 | `entangle_integrity_verdicts_total` | counter | `policy`, `outcome` | One per `compute/dispatch`: `policy` is `none`, `deterministic`, `semantic-equivalent`, `trusted-executor` or `attested`; `outcome` is `accepted`, `rejected` (integrity refusal), `output_size_exceeded` or `failed` (placement/transport/execution). |
 | `entangle_integrity_spot_checks_total` | counter | `policy`, `outcome` (`confirmed`, `mismatch`, `inconclusive`, `skipped_saturated`, `skipped_no_checker`) | Layer-2 spot-checks (§11): finished re-runs by verdict (`mismatch` is an attestation failure, `ENTANGLE-E0319`), and sampled tasks that were not re-run. |
@@ -1660,7 +1785,7 @@ scrape_configs:
 | `entangle_mesh_peers` | gauge | `state` (`trusted`, `observer`, `revoked`, `sighted`) | Peer-store (one per trust level) and mDNS counts. `sighted` is unauthenticated and exists only with `mesh.local`. |
 | `entangle_scheduler_inflight_tasks` | gauge | — | Tasks inside the dispatcher right now. The dispatcher places and runs immediately and has **no queue**, so this is the saturation signal. |
 | `entangle_scheduler_workers` | gauge | — | Live workers in the scheduler pool. |
-| `entangle_scheduler_retries_total` | counter | `kind` (`one_shot`, `stream`), `cause` (`lost_after_send`, `unreachable`, `stalled`, `busy`, `refused`) | Attempts the scheduler retried (§11 *Failure handling*, §17): the transport failed after the request was sent (worker crash, lost connection), the worker could not be reached, a stalled stream was preempted to be reassigned, or the executor of a stream did no work because it had no free slot (`busy`) or does not have the plugin (`refused`). |
+| `entangle_scheduler_retries_total` | counter | `kind` (`one_shot`, `stream`), `cause` (`lost_after_send`, `unreachable`, `stalled`, `busy`, `refused`) | Attempts the scheduler retried (§11 *Failure handling*, §17): the transport failed after the request was sent (worker crash, lost connection), the worker could not be reached, a stalled stream was preempted to be reassigned, or the executor did no work because it had no free place (`busy`, streams only) or does not have the plugin (`refused`). |
 | `entangle_scheduler_speculative_total` | counter | `event` (`launched`, `won`, `lost`, `cancelled`) | Speculative backup copies of slow attempts: started, whose result was used (`won`) or not (`lost`), and copies cancelled because the other copy answered first. |
 | `entangle_scheduler_streams_stalled_total` | counter | `outcome` (`preempted`, `extended`, `reassigned`, `waited`) | Stalls of streams, by what the scheduler did (§17). The submitter of a stream counts what it did. The daemon that runs a stream counts each stall it declares as `waited`. Never labelled by peer. |
 | `entangle_mesh_tailscale_state` | gauge | `state` (`active`, `stopped`, `uninstalled`, `unknown`) | One-hot: 1 for the tailnet state the liveness poller last confirmed (`unknown` until the first poll). **Absent unless `mesh.tailscale` is running.** |
@@ -1787,12 +1912,18 @@ Transports
 Local endpoints
   iroh        3f9c…@192.168.1.20:41641
 
+This node
+    worker: 8 core(s), 16.0 GiB; 8 task slot(s), 0 running, 0 of them from this node; cost 1
+      plugins: 0f3c…/thumbnail@1.2.0
+
 Trusted peers (2)
   desk  7a21…  [trusted]
     mdns       192.168.1.31:41641  sighted 4s ago (1 address; unauthenticated, passive)  rtt 1.1 ms
     iroh       192.168.1.31:41641  address book ([scheduler] peers)  rtt 3.2 ms
     route: local -> iroh  (last used: local, 12s ago)
       skipped tailscale: not running on this node
+    worker: 16 core(s), 64.0 GiB, GPU cuda, 24.0 GiB; 16 task slot(s), 2 running, 1 of them from this node; cost 1; reported 8s ago
+      plugins: 0f3c…/thumbnail@1.2.0
   ghost  c0de…  [trusted]
     no path: no transport currently knows how to reach this peer
     hint: is the peer on the same LAN with mDNS allowed?; add its address under [scheduler] peers
@@ -1815,6 +1946,14 @@ why (`tailscale: tailnet stopped (NeedsLogin)`, `iroh: not in the address
 book ([scheduler] peers)`, `... [mesh.overrides]`), and the transport the
 last successful dispatch or stream to it used (the peer record's chosen
 transport). It is absent when this node dispatches nothing remotely.
+
+The `worker:` lines say what placement knows about this node and each peer
+that may run work (`local_worker` and `worker` in the JSON), and where it comes
+from: the peer's own report with its age, its mDNS record, or nothing, in which
+case one core is assumed. `report:` is the answer to the last question:
+`current`, `unsupported` (an older version), `other-version`, `not-authorized`
+(that peer does not trust this node), `failed` (no valid answer) or `none` (not
+asked yet). See §11, "Capability reports".
 
 `--probe` (with `--timeout-ms`, default 3000, at most 30000) measures a round
 trip per path, through the daemon, concurrently, each over its own transport
@@ -2745,8 +2884,11 @@ peer describes it:
 | the tailnet (last discovery round) | the default: one core, no memory, GPU or NPU | 20 ms |
 | `[scheduler] peers` | the default | 50 ms |
 
-With the default, a peer fits tasks that state no resources or at most one
-core; a task that states memory or an accelerator is not placed on it. The
+This table holds until the peer has answered with a capability report (§11),
+normally less than a second after it entered the pool. From then on its
+hardware comes from the report. With the default, a peer fits tasks that state
+no resources or at most one core; a task that states memory or an accelerator
+is not placed on it. The
 pool is refreshed every 3 s, so a peer stays in it although nothing about it
 changes. A peer paired while the daemon runs enters at the next refresh; one
 that loses its trust is not chosen from that moment on. Peers in `[scheduler]
@@ -3167,11 +3309,19 @@ and either the panic's `location`, `thread` and message (`panic`), or the
 | Metric components run by the submitter's verifier (`SemanticEquivalent`) | Exit 70 (not a `Kernel::invoke` call). |
 | Wasm traps, timeouts, resource-limit hits, a plugin returning an error | Not panics: the call returns its error as before. |
 
-**Supervised core tasks.** The RPC server, the maintenance loop and the
-`mesh.iroh` task and stream servers run under a supervisor: if one returns
+**Supervised core tasks.** The RPC server, the maintenance loop, the
+`mesh.iroh` task and stream servers and the background loops run under a
+supervisor: if one returns
 (for example, the RPC socket cannot be bound) while the daemon is running, the
-daemon logs `ENTANGLE-E0787` with the task's name and exits 70. The
-`mesh.tailscale` accept loops are covered by the panic hook only.
+daemon logs `ENTANGLE-E0787` with the task's name and exits 70. The background
+loops are the worker feed (`worker-feed`), the questions for capability reports
+(`worker-reports`), the round-trip probes (`rtt-prober`), the saving of
+reputations (`reputation-saver`), the mDNS browser and announcement
+(`mdns-browser`, `mesh-announcer`), the metrics endpoint (`metrics-server`) and
+the listener, discovery and liveness loops of the tailnet (`mesh-tailscale`). A
+transport that does not start, a tailnet that goes down and an endpoint that
+closes because no peer is trusted any more end none of them. The task that
+publishes the tailnet state as a metric is not supervised.
 
 **The tradeoff (spec §2.1).** A core fault restarts the whole daemon: calls
 and streams in flight on this node are lost (their callers see the
@@ -3182,7 +3332,7 @@ daemon is one process by design; this is the price of that simplicity.
 
 **Fault injection (debug builds only).** Tests arm named fault points with
 `ENTANGLE_FAULT_INJECT=<point>[,<point>…]`: `maintenance` (panic in the
-maintenance loop), `maintenance-return` (it returns early), `rpc` (panic
+maintenance loop), `<task>-return` for each background loop above, `maintenance-return` (it returns early), `rpc` (panic
 handling a request), `broker` (panic in `grant_by_key`), `host-call` (panic in
 the `host-info` import). The hook exists only when `debug_assertions` are on;
 in a release build the variable has no effect.

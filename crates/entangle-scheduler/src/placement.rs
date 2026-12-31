@@ -10,14 +10,20 @@
 //! - `resource_fit` = 1.0 if all required resources are present and sufficient; 0.0 otherwise.
 //! - `locality` = 1.0 if rtt_ms < 5 (LAN); decays linearly to 0 at rtt_ms = 200.
 //! - `bandwidth_match` = clamp(actual_bw / required_bw, 0, 1).
-//! - `load` = current load reported by worker.
+//! - `load` = tasks running divided by task slots.
 //! - `cost` = relative cost factor.
+//!
+//! The dispatcher does not use this score alone: [`crate::reserve`] first
+//! leaves out the nodes that cannot run the task and then orders the rest.
 
 use std::cmp::Ordering;
 
 use crate::worker::WorkerInfo;
 use entangle_types::peer_id::PeerId;
+use entangle_types::plugin_id::PluginId;
 use entangle_types::resource::{GpuBackend, ResourceSpec};
+use entangle_types::task::PolicyKind;
+use entangle_types::text::clean_text;
 
 /// The result of a successful placement decision.
 #[derive(Clone, Debug)]
@@ -34,11 +40,199 @@ pub struct PlacementChoice {
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum PlacementError {
     /// The worker pool had no live workers at all.
-    #[error("no live workers in pool")]
+    #[error("ENTANGLE-E0405: no node is known that could run the task")]
     NoWorkers,
-    /// Workers exist but none satisfies the resource spec.
-    #[error("no worker satisfies the resource spec: {0}")]
-    NoMatch(String),
+    /// Nodes are known, but none can run the task.
+    #[error("ENTANGLE-E0404: {0}")]
+    NoMatch(Box<NoMatch>),
+}
+
+/// How many nodes a [`NoMatch`] message names.
+pub const MAX_NAMED_NODES: usize = 16;
+
+/// Which requirement excluded which node.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NoMatch {
+    /// The plugin of the task, if the question was about one.
+    pub plugin: Option<PluginId>,
+    /// How many nodes can run it all the same, and how many are needed (for
+    /// a replicated task; 0 otherwise).
+    pub found: usize,
+    /// See `found`.
+    pub needed: usize,
+    /// The other nodes and what they lack.
+    pub nodes: Vec<ExcludedNode>,
+}
+
+impl std::fmt::Display for NoMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.plugin {
+            Some(plugin) if self.needed > 1 => write!(
+                f,
+                "{plugin} needs {} nodes, and {} can run it: ",
+                self.needed, self.found
+            )?,
+            Some(plugin) => write!(f, "no node can run {plugin}: ")?,
+            None => write!(f, "no node fits the task: ")?,
+        }
+        for (i, node) in self.nodes.iter().take(MAX_NAMED_NODES).enumerate() {
+            write!(f, "{}{node}", if i == 0 { "" } else { "; " })?;
+        }
+        match self.nodes.len().saturating_sub(MAX_NAMED_NODES) {
+            0 => Ok(()),
+            more => write!(f, "; and {more} more"),
+        }
+    }
+}
+
+/// A node that cannot run a task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExcludedNode {
+    /// The node.
+    pub peer_id: PeerId,
+    /// Its display name; `None` for this node.
+    pub name: Option<String>,
+    /// Everything that speaks against it.
+    pub reasons: Vec<Exclusion>,
+}
+
+impl std::fmt::Display for ExcludedNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.name {
+            None => f.write_str("this node: ")?,
+            Some(name) => {
+                let id = self.peer_id.to_hex();
+                // The name comes from the peer.
+                let name: String = clean_text(name).chars().take(64).collect();
+                write!(f, "{name} ({}...): ", &id[..8.min(id.len())])?;
+            }
+        }
+        for (i, reason) in self.reasons.iter().enumerate() {
+            write!(f, "{}{reason}", if i == 0 { "" } else { ", " })?;
+        }
+        Ok(())
+    }
+}
+
+/// Why a node cannot run a task.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Exclusion {
+    /// Not enough cores.
+    Cpu {
+        /// What the node has.
+        have: f32,
+        /// What the task asks for.
+        need: f32,
+    },
+    /// Not enough memory, or not known how much there is (0).
+    Memory {
+        /// What the node has.
+        have: u64,
+        /// What the task asks for.
+        need: u64,
+    },
+    /// No GPU.
+    Gpu,
+    /// Not enough video memory.
+    GpuMemory {
+        /// What the node has.
+        have: u64,
+        /// What the task asks for.
+        need: u64,
+    },
+    /// A GPU of another kind.
+    GpuBackend {
+        /// What the node has.
+        have: GpuBackend,
+        /// What the task asks for.
+        need: GpuBackend,
+    },
+    /// No NPU, or one of another vendor.
+    Npu,
+    /// The plugin is not loaded there.
+    PluginMissing,
+    /// The plugin is loaded but of the other kind; whether a stream plugin
+    /// was asked for.
+    PluginKind {
+        /// What the task needs.
+        stream: bool,
+    },
+    /// The node answered lately that it does not have the plugin loaded.
+    PluginRefused,
+    /// Its reputation for the integrity policy is too low.
+    Reputation {
+        /// The policy.
+        policy: PolicyKind,
+        /// The score.
+        score: f64,
+    },
+    /// Not on the allowlist of the task.
+    NotAllowed,
+    /// On the allowlist of the task, but this node does not know it, or does
+    /// not trust it.
+    Unknown,
+    /// It speaks this other version of the scheduler protocol.
+    OtherVersion(u16),
+    /// It does not accept work from this node.
+    NotAuthorized,
+    /// No transport to other nodes is running.
+    NoTransport,
+    /// All its task slots are taken (only a backup copy asks for a free one).
+    Full,
+    /// It has run, or holds, a copy of the same task.
+    Used,
+    /// The task asks for resources, and nothing is known about the hardware
+    /// of the node.
+    HardwareUnknown,
+}
+
+impl std::fmt::Display for Exclusion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let gib = |bytes: u64| bytes as f64 / f64::from(1u32 << 30);
+        match self {
+            Self::Cpu { have, need } => write!(f, "{have} CPU cores, {need} asked"),
+            Self::Memory { have: 0, need } => {
+                write!(f, "memory unknown, {:.1} GiB asked", gib(*need))
+            }
+            Self::Memory { have, need } => {
+                write!(
+                    f,
+                    "{:.1} GiB memory, {:.1} GiB asked",
+                    gib(*have),
+                    gib(*need)
+                )
+            }
+            Self::Gpu => f.write_str("no GPU"),
+            Self::GpuMemory { have, need } => write!(
+                f,
+                "{:.1} GiB GPU memory, {:.1} GiB asked",
+                gib(*have),
+                gib(*need)
+            ),
+            Self::GpuBackend { have, need } => write!(f, "GPU is {have:?}, {need:?} asked"),
+            Self::Npu => f.write_str("no such NPU"),
+            Self::PluginMissing => f.write_str("plugin not loaded"),
+            Self::PluginKind { stream: true } => f.write_str("the plugin is not a stream plugin"),
+            Self::PluginKind { stream: false } => f.write_str("the plugin is a stream plugin"),
+            Self::PluginRefused => f.write_str("refused the task: plugin not loaded"),
+            Self::Reputation { policy, score } => {
+                write!(f, "reputation for \"{policy}\" is excluded ({score:.2})")
+            }
+            Self::NotAllowed => f.write_str("not on the allowlist of the task"),
+            Self::Unknown => f.write_str("not known or not trusted"),
+            Self::OtherVersion(v) => write!(
+                f,
+                "speaks scheduler protocol {v}, this node {}",
+                crate::wire::WIRE_VERSION
+            ),
+            Self::NotAuthorized => f.write_str("does not accept work from this node"),
+            Self::NoTransport => f.write_str("no transport is running"),
+            Self::Full => f.write_str("no free task slot"),
+            Self::Used => f.write_str("already used for this task"),
+            Self::HardwareUnknown => f.write_str("hardware not known"),
+        }
+    }
 }
 
 /// Choose the best worker for `spec` using a greedy multi-criteria score.
@@ -71,46 +265,23 @@ pub fn rank(
         return Err(PlacementError::NoWorkers);
     }
 
-    let candidates: Vec<&WorkerInfo> = workers.iter().filter(|w| satisfies(w, spec)).collect();
-
-    if candidates.is_empty() {
-        return Err(PlacementError::NoMatch(format!("{spec:?}")));
-    }
-
-    let (w_fit, w_local, w_bw, w_load, w_cost) = (1.0_f32, 0.6, 0.4, 0.5, 0.3);
-
-    let mut scored: Vec<(f32, &WorkerInfo)> = candidates
+    let no_match = |reasons: &dyn Fn(&WorkerInfo) -> Vec<Exclusion>| {
+        PlacementError::NoMatch(Box::new(NoMatch {
+            nodes: workers
+                .iter()
+                .map(|w| ExcludedNode {
+                    peer_id: w.peer_id,
+                    name: Some(w.display_name.clone()),
+                    reasons: reasons(w),
+                })
+                .collect(),
+            ..NoMatch::default()
+        }))
+    };
+    let mut scored: Vec<(f32, &WorkerInfo)> = workers
         .iter()
-        .map(|w| {
-            let fit = 1.0_f32; // already filtered by satisfies()
-            let locality = if w.rtt_ms < 5 {
-                1.0
-            } else if w.rtt_ms >= 200 {
-                0.0
-            } else {
-                1.0 - (w.rtt_ms.saturating_sub(5) as f32) / 195.0
-            };
-            let bw = if spec.network_bandwidth_bps == 0 {
-                1.0
-            } else {
-                (w.network_bandwidth_bps as f32 / spec.network_bandwidth_bps as f32).min(1.0)
-            };
-            // A poisoned advert can carry a non-finite `load` (e.g. "NaN"/"inf"
-            // parsed from an unauthenticated mDNS packet). `f32::clamp` returns
-            // NaN for a NaN input, so guard on `is_finite` first and treat a
-            // non-finite load as fully-saturated (worst) rather than trusting it.
-            let load_term = if w.load.is_finite() {
-                (1.0 - w.load).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            // Clamp `cost` at 0 so a negative (or NaN) cost cannot turn the
-            // `- w_cost * cost` penalty into an unbounded score *bonus*.
-            let cost = w.cost.max(0.0);
-            let score =
-                w_fit * fit + w_local * locality + w_bw * bw + w_load * load_term - w_cost * cost;
-            (score, *w)
-        })
+        .filter(|w| resource_gaps(w, spec).is_empty())
+        .map(|w| (score(w, spec), w))
         // Non-finite scores are filtered out; if that leaves nothing,
         // placement fails *closed* with `NoMatch`.
         .filter(|(score, _)| score.is_finite())
@@ -127,9 +298,7 @@ pub fn rank(
     });
 
     if scored.is_empty() {
-        return Err(PlacementError::NoMatch(format!(
-            "all candidate scores non-finite: {spec:?}"
-        )));
+        return Err(no_match(&|w| resource_gaps(w, spec)));
     }
 
     Ok(scored
@@ -137,16 +306,55 @@ pub fn rank(
         .map(|(score, w)| PlacementChoice {
             peer_id: w.peer_id,
             score,
-            reason: format!(
-                "fit ok, rtt={}ms, bw={} bps, load={:.2}, cost={:.2}",
-                w.rtt_ms, w.network_bandwidth_bps, w.load, w.cost,
-            ),
+            reason: reason(w),
         })
         .collect())
 }
 
-/// Returns `true` if `w` meets all hard resource constraints in `spec`.
-fn satisfies(w: &WorkerInfo, spec: &ResourceSpec) -> bool {
+/// Why a node that fits was chosen, for the audit.
+pub(crate) fn reason(w: &WorkerInfo) -> String {
+    format!(
+        "fit ok, rtt={}ms, bw={} bps, load={:.2}, cost={:.2}",
+        w.rtt_ms, w.network_bandwidth_bps, w.load, w.cost,
+    )
+}
+
+/// The score of a node that fits `spec` (see the module docs).
+pub(crate) fn score(w: &WorkerInfo, spec: &ResourceSpec) -> f32 {
+    let (w_fit, w_local, w_bw, w_load, w_cost) = (1.0_f32, 0.6, 0.4, 0.5, 0.3);
+    let fit = 1.0_f32;
+    let locality = if w.rtt_ms < 5 {
+        1.0
+    } else if w.rtt_ms >= 200 {
+        0.0
+    } else {
+        1.0 - (w.rtt_ms.saturating_sub(5) as f32) / 195.0
+    };
+    let bw = if spec.network_bandwidth_bps == 0 {
+        1.0
+    } else {
+        (w.network_bandwidth_bps as f32 / spec.network_bandwidth_bps as f32).min(1.0)
+    };
+    // A poisoned advert can carry a non-finite `load` (e.g. "NaN"/"inf"
+    // parsed from an unauthenticated mDNS packet). `f32::clamp` returns
+    // NaN for a NaN input, so guard on `is_finite` first and treat a
+    // non-finite load as fully-saturated (worst) rather than trusting it.
+    let load_term = if w.load.is_finite() {
+        (1.0 - w.load).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // Clamp `cost` at 0 so a negative (or NaN) cost cannot turn the
+    // `- w_cost * cost` penalty into an unbounded score *bonus*.
+    let cost = w.cost.max(0.0);
+    w_fit * fit + w_local * locality + w_bw * bw + w_load * load_term - w_cost * cost
+}
+
+/// What `w` lacks to run a task that asks for `spec`; empty when it fits.
+/// Bandwidth is not a requirement here, because nothing measures it: it only
+/// counts in the score.
+pub fn resource_gaps(w: &WorkerInfo, spec: &ResourceSpec) -> Vec<Exclusion> {
+    let mut gaps = Vec::new();
     // Reject the worker unless `cpu_cores` is strictly comparable AND at least
     // `spec.cpu_cores`. `partial_cmp` returns `None` for a NaN `cpu_cores`, which
     // fails the `matches!` and rejects the worker — the incomparable case is made
@@ -155,31 +363,44 @@ fn satisfies(w: &WorkerInfo, spec: &ResourceSpec) -> bool {
         w.cpu_cores.partial_cmp(&spec.cpu_cores),
         Some(Ordering::Greater | Ordering::Equal)
     ) {
-        return false;
+        gaps.push(Exclusion::Cpu {
+            have: w.cpu_cores,
+            need: spec.cpu_cores,
+        });
     }
     if w.memory_bytes < spec.memory_bytes {
-        return false;
+        gaps.push(Exclusion::Memory {
+            have: w.memory_bytes,
+            need: spec.memory_bytes,
+        });
     }
-    if let Some(req) = &spec.gpu {
-        let Some(have) = &w.gpu else {
-            return false;
-        };
-        if have.vram_min_bytes < req.vram_min_bytes {
-            return false;
-        }
-        if !backend_matches(have.backend, req.backend) {
-            return false;
+    match (&spec.gpu, &w.gpu) {
+        (None, _) => {}
+        (Some(_), None) => gaps.push(Exclusion::Gpu),
+        (Some(req), Some(have)) => {
+            if have.vram_min_bytes < req.vram_min_bytes {
+                gaps.push(Exclusion::GpuMemory {
+                    have: have.vram_min_bytes,
+                    need: req.vram_min_bytes,
+                });
+            }
+            if !backend_matches(have.backend, req.backend) {
+                gaps.push(Exclusion::GpuBackend {
+                    have: have.backend,
+                    need: req.backend,
+                });
+            }
         }
     }
     if let Some(req) = &spec.npu {
-        let Some(have) = &w.npu else {
-            return false;
-        };
-        if !req.vendor.is_empty() && !req.vendor.eq_ignore_ascii_case(&have.vendor) {
-            return false;
+        let fits = w.npu.as_ref().is_some_and(|have| {
+            req.vendor.is_empty() || req.vendor.eq_ignore_ascii_case(&have.vendor)
+        });
+        if !fits {
+            gaps.push(Exclusion::Npu);
         }
     }
-    true
+    gaps
 }
 
 /// Returns `true` if `have` satisfies the `req` backend constraint.

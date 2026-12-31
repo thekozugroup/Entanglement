@@ -18,7 +18,21 @@
 //! resources and whose reputation for this policy variant is not
 //! `Excluded`, at most one replica per worker. Replicas left over when there
 //! are fewer eligible remote workers than `N` (or no transport) run on the
-//! local kernel. All replicas run concurrently.
+//! local kernel, if this node can run the task; otherwise they fail, and the
+//! task is not started when the workers alone cannot reach its quorum. All
+//! replicas run concurrently.
+//!
+//! # Placement (spec §7.3)
+//!
+//! With [`Dispatcher::with_local`] this node is a candidate like every
+//! worker. A node is left out when it lacks a resource or the plugin, when
+//! its reputation for the policy is `Excluded` (also when the task's
+//! allowlist names it), or when it does not take work from this node; see
+//! [`crate::reserve`] for the order of the others. Every attempt is counted
+//! on its node while it runs, so tasks that start at the same time spread.
+//! If nobody is left, the workers are asked for new reports once
+//! ([`Dispatcher::with_reports`]), and then the task fails with
+//! `ENTANGLE-E0404`, which says what each node lacks.
 //!
 //! # Failure handling (spec §7.6)
 //!
@@ -29,7 +43,9 @@
 //! worker, never one that holds a replica of the same task; and with
 //! [`Dispatcher::with_speculation`] a slow attempt gets a backup copy on
 //! another worker, the first valid result winning and the other copy being
-//! cancelled. Every attempt is listed in [`DispatchResult::attempts`].
+//! cancelled. A task whose worker does not have the plugin loaded any more
+//! moves on at once, without using up a retry. Every attempt is listed in
+//! [`DispatchResult::attempts`].
 //!
 //! [`RetryPolicy`]: entangle_types::task::RetryPolicy
 //!
@@ -48,8 +64,10 @@ use crate::{
         canonical_operands, replica_count, IntegrityVerifier, OutputSizeExceededWarning,
         ReplicaBytes, ReplicaReport, ReplicaResult, ReplicaStatus,
     },
-    placement::{choose, rank, PlacementChoice, PlacementError},
+    placement::{PlacementChoice, PlacementError},
     remote::RemoteDispatch,
+    report::NodeCapabilities,
+    report_poll::ReportPoller,
     reputation::ReputationReason,
     spot_check::{
         shuffle, Exemption, SkipReason, SpotCheck, SpotCheckConfig, SpotCheckHandle,
@@ -57,7 +75,7 @@ use crate::{
     },
     wire::RemoteErrorCode,
     work_unit::{PolicyEnvelope, PolicyHash},
-    worker::{WorkerInfo, WorkerPool},
+    worker::{Reservation, WorkerPool},
 };
 use entangle_observability::{catalog, Registry};
 use entangle_runtime::{IntegrityError, Kernel};
@@ -72,6 +90,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 
+mod place;
+pub use place::MAX_REFUSALS;
+
 /// How long a `Cancel` control frame to the losing copy of a speculative
 /// pair may take before it is given up on (it is best effort: the losing
 /// copy's request is dropped either way).
@@ -81,7 +102,7 @@ pub const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, thiserror::Error)]
 pub enum DispatchError {
     /// Placement failed to find a suitable worker.
-    #[error("placement: {0}")]
+    #[error("{0}")]
     Placement(#[from] PlacementError),
     /// The local kernel returned an error during invocation.
     #[error("local kernel error: {0}")]
@@ -298,6 +319,10 @@ pub struct Dispatcher {
     speculation: SpeculationConfig,
     /// Durations of recent successful attempts, per plugin.
     history: Arc<DurationHistory>,
+    /// This node as a candidate ([`Dispatcher::with_local`]).
+    local: Option<Arc<NodeCapabilities>>,
+    /// Asked before a task is refused ([`Dispatcher::with_reports`]).
+    reports: Option<Arc<ReportPoller>>,
 }
 
 /// Metric label for the outcome of a remote replica.
@@ -339,6 +364,8 @@ impl Dispatcher {
             spot: None,
             speculation: SpeculationConfig::Off,
             history: Arc::new(DurationHistory::new()),
+            local: None,
+            reports: None,
         }
     }
 
@@ -468,6 +495,8 @@ impl Dispatcher {
     }
 
     /// Replace the integrity verifier (e.g. to share one across dispatchers).
+    /// Call this before [`Dispatcher::with_metrics`], which keeps the
+    /// reputation store of that moment.
     #[must_use]
     pub fn with_verifier(mut self, verifier: Arc<IntegrityVerifier>) -> Self {
         self.verifier = verifier;
@@ -498,16 +527,12 @@ impl Dispatcher {
     /// `TrustedExecutor`, `Deterministic { 0 | 1 }`):
     ///
     /// When placement chooses this node, the task runs on the local kernel.
-    /// When it chooses another peer:
-    ///
-    /// * with a transport configured, the task is shipped there and that
-    ///   node's output returned — failures surface as
-    ///   [`DispatchError::RemoteTransport`] or
-    ///   [`DispatchError::RemoteRejected`];
-    /// * with no transport and `strict_remote` set, the call fails with
-    ///   [`DispatchError::RemoteNotImplemented`];
-    /// * with no transport and `strict_remote` clear, execution falls back to
-    ///   the local kernel with a warning — the historical behaviour.
+    /// When it chooses another peer, the task is shipped there and that
+    /// node's output returned; failures surface as
+    /// [`DispatchError::RemoteTransport`] or
+    /// [`DispatchError::RemoteRejected`]. Without a transport no other peer is
+    /// chosen, unless `strict_remote` is set: then the call fails with
+    /// [`DispatchError::RemoteNotImplemented`].
     ///
     /// `TrustedExecutor` only places onto allow-listed peers.
     ///
@@ -585,100 +610,43 @@ impl Dispatcher {
         task: OneShotTask,
         envelope: PolicyEnvelope,
     ) -> Result<DispatchResult, DispatchError> {
-        let mut live = self.workers.live(self.worker_ttl);
-        if let IntegrityPolicy::TrustedExecutor { allowlist } = &task.integrity {
-            // Only an allow-listed executor may be chosen. If none is in the
-            // pool, the local fallback below still applies the kernel's own
-            // allowlist check to this node.
-            live.retain(|w| allowlist.contains(&w.peer_id));
-        }
-
-        let chosen = choose(&live, &task.resources).or_else(|e| {
-            match e {
-                // No live workers and no resources required → use local kernel directly.
-                PlacementError::NoWorkers
-                    if task.resources.cpu_cores == 0.0 && task.resources.memory_bytes == 0 =>
-                {
-                    Ok(PlacementChoice {
-                        peer_id: self.local_peer_id,
-                        score: 0.0,
-                        reason: "no workers — falling back to local".into(),
-                    })
-                }
-                _ => Err(e),
-            }
-        })?;
-
-        let mut run_local = chosen.peer_id == self.local_peer_id;
-        if !run_local {
-            match self.connected_remote() {
-                Some(_) => {}
-                None if self.strict_remote => {
-                    return Err(DispatchError::RemoteNotImplemented {
-                        peer: chosen.peer_id,
-                        reason: chosen.reason.clone(),
-                    });
-                }
-                None => {
-                    tracing::warn!(
-                        ?chosen,
-                        "no mesh transport configured; falling back to local execution"
-                    );
-                    run_local = true;
-                }
-            }
-        }
-
-        let mut chosen = chosen;
-        let (replica, attempts) = if run_local {
-            // Enforce the task's policy on the local kernel (TrustedExecutor
-            // allowlist, Deterministic { 0 | 1 } as a single invocation).
-            let started = Instant::now();
-            let component = self.local_component(&task.plugin);
-            let outcome = self
-                .kernel
-                .invoke_with_integrity(&task, self.local_peer_id)
-                .await
-                .map(|bytes| ReplicaBytes {
-                    bytes,
-                    observed_policy_hash: envelope.recompute_hash(),
-                    component,
-                })
-                .map_err(DispatchError::from);
-            let replica = ReplicaResult {
-                peer: self.local_peer_id,
-                remote: false,
-                outcome,
-            };
-            let attempt = local_attempt(0, &replica, task.id, started.elapsed());
-            (replica, vec![attempt])
-        } else {
-            tracing::debug!(
-                peer = %chosen.peer_id,
-                plugin = %task.plugin,
-                "dispatching task to remote peer"
-            );
-            let ctx = Arc::new(SlotCtx {
-                threshold: self.speculation.threshold(&task.plugin, &self.history),
-                deadline: Instant::now() + Duration::from_millis(task.timeout_ms),
-                task: Arc::new(task.clone()),
-                envelope: Arc::new(envelope.clone()),
-                replicated: false,
-                holders: Arc::new(parking_lot::Mutex::new(HashSet::from([chosen.peer_id]))),
+        let mut task = task;
+        let (mut chosen, place) = self.place(&mut task).await?;
+        if chosen.peer_id != self.local_peer_id
+            && self.strict_remote
+            && self.connected_remote().is_none()
+        {
+            return Err(DispatchError::RemoteNotImplemented {
+                peer: chosen.peer_id,
+                reason: chosen.reason,
             });
-            let slot = self.run_slot(ctx, 0, chosen.peer_id).await;
-            if slot.replica.peer != chosen.peer_id {
-                chosen = PlacementChoice {
-                    peer_id: slot.replica.peer,
-                    score: chosen.score,
-                    reason: format!(
-                        "{} — failed over from {} (see attempts)",
-                        chosen.reason, chosen.peer_id
-                    ),
-                };
-            }
-            (slot.replica, slot.attempts)
-        };
+        }
+        tracing::debug!(
+            peer = %chosen.peer_id,
+            plugin = %task.plugin,
+            reason = %chosen.reason,
+            "task placed"
+        );
+        let ctx = Arc::new(SlotCtx {
+            threshold: self.speculation.threshold(&task.plugin, &self.history),
+            deadline: Instant::now() + Duration::from_millis(task.timeout_ms),
+            task: Arc::new(task.clone()),
+            envelope: Arc::new(envelope.clone()),
+            replicated: false,
+            holders: Arc::new(parking_lot::Mutex::new(HashSet::from([chosen.peer_id]))),
+        });
+        let slot = self.run_slot(ctx, 0, place).await;
+        if slot.replica.peer != chosen.peer_id {
+            chosen = PlacementChoice {
+                peer_id: slot.replica.peer,
+                score: chosen.score,
+                reason: format!(
+                    "{} — failed over from {} (see attempts)",
+                    chosen.reason, chosen.peer_id
+                ),
+            };
+        }
+        let (replica, attempts) = (slot.replica, slot.attempts);
 
         let acceptance = self
             .verifier
@@ -716,56 +684,21 @@ impl Dispatcher {
         let n = replica_count(&task.integrity);
         let kind = task.integrity.kind();
 
-        let live: Vec<WorkerInfo> = self.workers.live(self.worker_ttl);
-        let ranked = match rank(&live, &task.resources) {
-            Ok(r) => r,
-            Err(PlacementError::NoWorkers)
-                if task.resources.cpu_cores == 0.0 && task.resources.memory_bytes == 0 =>
-            {
-                Vec::new()
-            }
-            Err(e) => return Err(e.into()),
-        };
-
-        // Distinct remote targets, best first, skipping peers whose
-        // reputation for this policy variant is Excluded.
-        let mut targets: Vec<PlacementChoice> = Vec::new();
-        match self.connected_remote() {
-            Some(_) => {
-                for choice in ranked {
-                    if targets.len() == n {
-                        break;
-                    }
-                    if choice.peer_id == self.local_peer_id {
-                        continue;
-                    }
-                    if !self
-                        .verifier
-                        .reputation()
-                        .is_eligible(&choice.peer_id, kind)
-                    {
-                        tracing::info!(
-                            peer = %choice.peer_id,
-                            policy = %kind,
-                            "skipping replica target with excluded reputation"
-                        );
-                        continue;
-                    }
-                    targets.push(choice);
-                }
-            }
-            None => {
-                if let Some(best) = ranked.first() {
-                    if best.peer_id != self.local_peer_id && self.strict_remote {
-                        return Err(DispatchError::RemoteNotImplemented {
-                            peer: best.peer_id,
-                            reason: best.reason.clone(),
-                        });
-                    }
-                }
+        // Distinct remote targets, best first; this node for the rest.
+        let mut task = task;
+        let place::Replicas { remote, local_gap } = self.place_replicas(n, &mut task).await?;
+        if self.connected_remote().is_none() {
+            // Workers are chosen without a transport in strict mode only.
+            if let Some((best, _)) = remote.first() {
+                return Err(DispatchError::RemoteNotImplemented {
+                    peer: best.peer_id,
+                    reason: best.reason.clone(),
+                });
             }
         }
-        let remote_count = targets.len();
+        let remote_count = remote.len();
+        let (mut targets, mut places): (Vec<PlacementChoice>, Vec<Reservation>) =
+            remote.into_iter().unzip();
         for k in remote_count..n {
             targets.push(PlacementChoice {
                 peer_id: self.local_peer_id,
@@ -776,6 +709,7 @@ impl Dispatcher {
                     k + 1
                 ),
             });
+            places.push(self.workers.hold(self.local_peer_id));
         }
         tracing::debug!(
             plugin = %task.plugin,
@@ -803,25 +737,34 @@ impl Dispatcher {
             )),
         });
         let mut set = tokio::task::JoinSet::new();
-        for (idx, target) in targets.iter().enumerate() {
+        for (idx, place) in places.into_iter().enumerate() {
             let task = Arc::clone(&task);
             let envelope = Arc::clone(&envelope);
             let ctx = Arc::clone(&ctx);
             let this = self.clone();
-            let peer = target.peer_id;
+            let local_gap = local_gap.clone();
             let span = tracing::Span::current();
             set.spawn(
                 async move {
-                    let slot = if peer == this.local_peer_id {
+                    let slot = if place.peer() == this.local_peer_id {
                         let started = Instant::now();
-                        let replica = this.local_replica(&task, &envelope).await;
+                        let replica = match local_gap {
+                            // This node cannot run it: the others decide.
+                            Some(gap) => ReplicaResult {
+                                peer: this.local_peer_id,
+                                remote: false,
+                                outcome: Err(gap.into()),
+                            },
+                            None => this.local_replica(&task, &envelope).await,
+                        };
+                        drop(place);
                         let attempt = local_attempt(idx, &replica, task.id, started.elapsed());
                         SlotResult {
                             replica,
                             attempts: vec![attempt],
                         }
                     } else {
-                        this.run_slot(ctx, idx, peer).await
+                        this.run_slot(ctx, idx, place).await
                     };
                     (idx, slot)
                 }
@@ -910,10 +853,11 @@ impl Dispatcher {
         })
     }
 
-    /// Run one remote replica — `first`, then retries and a backup copy as
+    /// Run one replica — on `first`, then retries and a backup copy as
     /// [`crate::retry`] allows — until an attempt yields a valid result or
     /// nothing more may be tried. See the module docs.
-    async fn run_slot(&self, ctx: Arc<SlotCtx>, slot: usize, first: PeerId) -> SlotResult {
+    async fn run_slot(&self, ctx: Arc<SlotCtx>, slot: usize, place: Reservation) -> SlotResult {
+        let first = place.peer();
         let mut attempts: Vec<Attempt> = Vec::new();
         let mut tried: HashSet<PeerId> = HashSet::from([first]);
         let mut set: tokio::task::JoinSet<AttemptDone> = tokio::task::JoinSet::new();
@@ -924,7 +868,7 @@ impl Dispatcher {
             &mut running,
             &mut attempts,
             slot,
-            first,
+            place,
             AttemptKind::First,
         );
         let mut retries: u32 = 0;
@@ -934,6 +878,8 @@ impl Dispatcher {
         let mut backup_launched = false;
         // Results that were not valid, in arrival order.
         let mut rejected: Vec<ReplicaResult> = Vec::new();
+        // The nodes that did not have the plugin loaded any more.
+        let mut refused: Vec<PeerId> = Vec::new();
         loop {
             // A backup copy is started once, while exactly one attempt runs.
             let backup_at = match ctx.threshold {
@@ -943,6 +889,8 @@ impl Dispatcher {
                     running
                         .values()
                         .next()
+                        // What runs here is not waiting for a network.
+                        .filter(|r| r.remote)
                         .and_then(|r| r.started.checked_add(t))
                 }
                 _ => None,
@@ -960,7 +908,7 @@ impl Dispatcher {
                         None => (
                             ReplicaResult {
                                 peer: run.peer,
-                                remote: true,
+                                remote: run.remote,
                                 outcome: Err(DispatchError::RemoteTransport {
                                     peer: run.peer,
                                     reason: "the attempt did not complete (panicked)".into(),
@@ -975,11 +923,16 @@ impl Dispatcher {
                         // The first valid result wins; every other copy of
                         // this replica is cancelled.
                         attempts[run.attempt].outcome = AttemptOutcome::Used;
-                        self.history.record(&ctx.task.plugin, took);
+                        if run.remote {
+                            self.history.record(&ctx.task.plugin, took);
+                        }
                         for (_, other) in running.drain() {
                             attempts[other.attempt].outcome = AttemptOutcome::Cancelled;
                             attempts[other.attempt].elapsed = other.started.elapsed();
-                            self.cancel_remote(other.peer, other.task_id);
+                            // A copy on this node ends with `abort_all`.
+                            if other.remote {
+                                self.cancel_remote(other.peer, other.task_id);
+                            }
                             self.count_speculative("cancelled");
                         }
                         set.abort_all();
@@ -1006,6 +959,11 @@ impl Dispatcher {
                     // Tell it to stop before anything else is tried — never
                     // run a second copy next to an orphaned first one.
                     let lost = cause == Some(RetryCause::LostAfterSend) && !answered_invalid;
+                    if cause == Some(RetryCause::Refused) {
+                        refused.push(failed_peer);
+                        self.workers
+                            .forget_plugin(&failed_peer, &ctx.task.plugin, run.revision);
+                    }
                     if !running.is_empty() {
                         if lost {
                             self.cancel_remote(failed_peer, run.task_id);
@@ -1014,6 +972,44 @@ impl Dispatcher {
                         continue;
                     }
                     let Some(cause) = cause.filter(|_| !answered_invalid) else { break };
+                    if cause == RetryCause::Refused {
+                        // Nothing ran, so this uses neither a retry nor a
+                        // backoff.
+                        if Instant::now() >= ctx.deadline {
+                            break;
+                        }
+                        let place = match self.after_refusal(&ctx, &tried, &refused).await {
+                            Ok(place) => place,
+                            Err(e) => {
+                                // The answer for the caller is not the last
+                                // refusal but what every node lacks.
+                                if let Some(last) = rejected.last_mut() {
+                                    last.outcome = Err(e.into());
+                                }
+                                break;
+                            }
+                        };
+                        tracing::info!(
+                            refused_by = %failed_peer,
+                            next = %place.peer(),
+                            plugin = %ctx.task.plugin,
+                            "the plugin is not loaded there; trying another node"
+                        );
+                        if let Some(reg) = &self.metrics {
+                            catalog::scheduler_retry(reg, "one_shot", cause.label());
+                        }
+                        tried.insert(place.peer());
+                        self.launch(
+                            &ctx,
+                            &mut set,
+                            &mut running,
+                            &mut attempts,
+                            slot,
+                            place,
+                            AttemptKind::Retry(cause),
+                        );
+                        continue;
+                    }
                     let may_retry = retries + 1 < u32::from(ctx.task.retry.attempts())
                         && Instant::now() < ctx.deadline;
                     if lost {
@@ -1037,7 +1033,7 @@ impl Dispatcher {
                     }
                     // Claimed after the backoff, so the target is eligible
                     // now (a worker excluded or removed meanwhile is not).
-                    let Some(target) = self.claim_failover(&ctx, &tried, Some((cause, failed_peer))) else {
+                    let Some(place) = self.claim_failover(&ctx, &tried, Some((cause, failed_peer))) else {
                         tracing::info!(
                             peer = %failed_peer,
                             cause = cause.label(),
@@ -1046,6 +1042,7 @@ impl Dispatcher {
                         );
                         break;
                     };
+                    let target = place.peer();
                     retries += 1;
                     tracing::info!(
                         failed = %failed_peer,
@@ -1066,14 +1063,15 @@ impl Dispatcher {
                         &mut running,
                         &mut attempts,
                         slot,
-                        target,
+                        place,
                         AttemptKind::Retry(cause),
                     );
                 }
                 () = sleep_until_opt(backup_at) => {
                     speculated = true;
                     match self.claim_failover(&ctx, &tried, None) {
-                        Some(target) => {
+                        Some(place) => {
+                            let target = place.peer();
                             tracing::info!(
                                 slow = ?running.values().next().map(|r| r.peer),
                                 backup = %target,
@@ -1089,7 +1087,7 @@ impl Dispatcher {
                                 &mut running,
                                 &mut attempts,
                                 slot,
-                                target,
+                                place,
                                 AttemptKind::Speculative,
                             );
                         }
@@ -1112,7 +1110,7 @@ impl Dispatcher {
         let replica = if rejected.is_empty() {
             ReplicaResult {
                 peer: first,
-                remote: true,
+                remote: first != self.local_peer_id,
                 outcome: Err(DispatchError::RemoteTransport {
                     peer: first,
                     reason: "no attempt completed".into(),
@@ -1128,7 +1126,8 @@ impl Dispatcher {
         SlotResult { replica, attempts }
     }
 
-    /// Start one attempt of slot `slot` on `peer`.
+    /// Start one attempt of slot `slot` on the node of `place`, which stays
+    /// reserved until the attempt has ended or is aborted.
     #[allow(clippy::too_many_arguments)]
     fn launch(
         &self,
@@ -1137,10 +1136,12 @@ impl Dispatcher {
         running: &mut HashMap<tokio::task::Id, Running>,
         attempts: &mut Vec<Attempt>,
         slot: usize,
-        peer: PeerId,
+        place: Reservation,
         kind: AttemptKind,
     ) {
         let now = Instant::now();
+        let (peer, revision) = (place.peer(), place.revision());
+        let remote = peer != self.local_peer_id;
         // A first attempt goes out as the task; a retry or a backup copy is
         // a new request — a fresh id (the executor refuses a second frame
         // with an id it is still running), the time left to the task's
@@ -1159,7 +1160,7 @@ impl Dispatcher {
         attempts.push(Attempt {
             replica: slot,
             peer,
-            remote: true,
+            remote,
             task_id,
             kind,
             outcome: AttemptOutcome::Failed("still running".into()),
@@ -1173,6 +1174,7 @@ impl Dispatcher {
         let span = tracing::Span::current();
         let handle = set.spawn(
             async move {
+                let _place = place;
                 let started = Instant::now();
                 let attempt_task;
                 let task: &OneShotTask = if task_id == ctx.task.id {
@@ -1185,7 +1187,11 @@ impl Dispatcher {
                     };
                     &attempt_task
                 };
-                let (replica, cause) = this.remote_attempt(task, peer, &ctx.envelope).await;
+                let (replica, cause) = if remote {
+                    this.remote_attempt(task, peer, &ctx.envelope).await
+                } else {
+                    this.local_attempt(task, &ctx).await
+                };
                 (replica, cause, started.elapsed())
             }
             .instrument(span),
@@ -1194,68 +1200,14 @@ impl Dispatcher {
             handle.id(),
             Running {
                 peer,
+                remote,
                 task_id,
                 kind,
                 started: now,
                 attempt,
+                revision,
             },
         );
-    }
-
-    /// A worker for a retry (`retry`: the cause and the worker that failed)
-    /// or a backup copy (`None`), claimed as a replica holder: the
-    /// best-ranked eligible live worker that holds no replica of the task
-    /// and was not tried for this one; for a single-replica task lost after
-    /// the request was sent, the same worker when there is no other.
-    fn claim_failover(
-        &self,
-        ctx: &SlotCtx,
-        tried: &HashSet<PeerId>,
-        retry: Option<(RetryCause, PeerId)>,
-    ) -> Option<PeerId> {
-        let mut holders = ctx.holders.lock();
-        let candidate = self
-            .failover_candidates(&ctx.task)
-            .into_iter()
-            .find(|p| !tried.contains(p) && !holders.contains(p));
-        if let Some(peer) = candidate {
-            holders.insert(peer);
-            return Some(peer);
-        }
-        match retry {
-            // Only while it is still eligible: live in the pool, its
-            // reputation not `Excluded`, resources and allowlist as before.
-            Some((cause, last))
-                if !ctx.replicated
-                    && cause.may_return_to_same_worker()
-                    && self.failover_candidates(&ctx.task).contains(&last) =>
-            {
-                Some(last)
-            }
-            _ => None,
-        }
-    }
-
-    /// Live remote workers eligible to run `task`, best-ranked first: they
-    /// fit its resources, are on its `TrustedExecutor` allowlist when it
-    /// has one, and their reputation for its policy is not `Excluded`.
-    fn failover_candidates(&self, task: &OneShotTask) -> Vec<PeerId> {
-        if self.connected_remote().is_none() {
-            return Vec::new();
-        }
-        let kind = task.integrity.kind();
-        let mut live = self.workers.live(self.worker_ttl);
-        if let IntegrityPolicy::TrustedExecutor { allowlist } = &task.integrity {
-            live.retain(|w| allowlist.contains(&w.peer_id));
-        }
-        let Ok(ranked) = rank(&live, &task.resources) else {
-            return Vec::new();
-        };
-        ranked
-            .into_iter()
-            .map(|c| c.peer_id)
-            .filter(|p| *p != self.local_peer_id && self.verifier.reputation().is_eligible(p, kind))
-            .collect()
     }
 
     /// Tell `peer` to stop running `task_id` (best effort, in the
@@ -1382,7 +1334,7 @@ impl Dispatcher {
             });
         drop(local_outputs);
         let replicas: Vec<PeerId> = reports.iter().map(|r| r.peer).collect();
-        let executors = self.spot_check_executors(task, kind, &replicas);
+        let executors = self.spot_check_executors(task, &replicas);
         if seed.is_none() && executors.is_empty() {
             checker.note_no_checker();
             self.count_spot_check(kind, "skipped_no_checker");
@@ -1468,37 +1420,23 @@ impl Dispatcher {
     /// this node's own kernel first — the one executor the submitter can
     /// trust — if it has the plugin loaded and is not itself among the
     /// `replicas`; then the live remote workers that ran none of them, fit
-    /// the task's resources and are not excluded for `kind`, in **random**
+    /// the task and are not excluded for its policy, in **random**
     /// order (rank is self-advertised, so a worker could otherwise place
     /// itself to be the checker every time) — at most [`MAX_EXECUTORS`].
     /// Empty: nobody.
-    fn spot_check_executors(
-        &self,
-        task: &OneShotTask,
-        kind: PolicyKind,
-        replicas: &[PeerId],
-    ) -> Vec<(PeerId, bool)> {
+    fn spot_check_executors(&self, task: &OneShotTask, replicas: &[PeerId]) -> Vec<(PeerId, bool)> {
         let mut out = Vec::new();
-        if !replicas.contains(&self.local_peer_id)
-            && self.kernel.plugin_world(&task.plugin) == Some("plugin")
-        {
+        if !replicas.contains(&self.local_peer_id) && self.can_recheck(task) {
             out.push((self.local_peer_id, false));
         }
         if self.connected_remote().is_some() {
-            let live = self.workers.live(self.worker_ttl);
-            if let Ok(ranked) = rank(&live, &task.resources) {
-                let mut remote: Vec<(PeerId, bool)> = ranked
-                    .into_iter()
-                    .filter(|c| {
-                        c.peer_id != self.local_peer_id
-                            && !replicas.contains(&c.peer_id)
-                            && self.verifier.reputation().is_eligible(&c.peer_id, kind)
-                    })
-                    .map(|c| (c.peer_id, true))
-                    .collect();
-                shuffle(&mut remote);
-                out.extend(remote);
-            }
+            let mut remote: Vec<(PeerId, bool)> = self
+                .other_workers(task, &replicas.iter().copied().collect())
+                .into_iter()
+                .map(|peer| (peer, true))
+                .collect();
+            shuffle(&mut remote);
+            out.extend(remote);
         }
         out.truncate(MAX_EXECUTORS);
         out
@@ -1770,6 +1708,7 @@ impl Dispatcher {
             id: uuid::Uuid::new_v4(),
             ..task.clone()
         };
+        let _place = self.workers.hold(executor);
         let replica = if remote {
             self.remote_replica(task, executor, envelope).await
         } else {
@@ -1892,13 +1831,20 @@ impl Dispatcher {
                         crate::transport::TransportKind::label(attempt.transport),
                     );
                 }
+                let refused = matches!(
+                    &attempt.result,
+                    Err(DispatchError::RemoteRejected {
+                        code: RemoteErrorCode::PluginNotLoaded,
+                        ..
+                    })
+                );
                 (
                     attempt.result.map(|r| ReplicaBytes {
                         bytes: r.output,
                         observed_policy_hash: r.observed_policy_hash,
                         component: r.component,
                     }),
-                    attempt.cause,
+                    attempt.cause.or(refused.then_some(RetryCause::Refused)),
                 )
             }
             None => (
@@ -1939,11 +1885,15 @@ struct SlotCtx {
 /// An attempt in flight.
 struct Running {
     peer: PeerId,
+    /// Whether that is another node.
+    remote: bool,
     task_id: TaskId,
     kind: AttemptKind,
     started: Instant,
     /// Its index in the slot's attempts.
     attempt: usize,
+    /// The report its node was chosen by ([`Reservation::revision`]).
+    revision: u64,
 }
 
 /// What an attempt's task returns.

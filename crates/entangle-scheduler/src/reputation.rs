@@ -30,8 +30,19 @@
 //! spot-check that confirms an accepted output credits the replicas behind
 //! it.
 //!
-//! The store is in-memory and per-node: it records this submitter's own
-//! observations and is never gossiped.
+//! # The end of an exclusion
+//!
+//! An excluded peer gets no work, so it could never show that it is well
+//! again. [`EXCLUSION_ENDS`] after the last observation its score therefore
+//! reads as [`PROBATION_THRESHOLD`]: it is on probation, one more fault
+//! excludes it again at once, and one success leaves it on probation.
+//!
+//! # What is kept
+//!
+//! The store is per-node: it records this submitter's own observations and is
+//! never sent to anybody. It holds at most [`MAX_RECORDS`] records. The daemon
+//! writes them to a file ([`ReputationStore::snapshot`],
+//! [`ReputationStore::restore`]), so an exclusion outlives a restart.
 
 use std::collections::HashMap;
 
@@ -50,6 +61,12 @@ pub const GOOD_THRESHOLD: f64 = 0.90;
 /// At or above (and below good): [`ReputationTier::Probation`]. Below it:
 /// [`ReputationTier::Excluded`].
 pub const PROBATION_THRESHOLD: f64 = 0.80;
+
+/// How long after the last observation an exclusion ends.
+pub const EXCLUSION_ENDS: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// The most records kept. Beyond it the record that was not touched for the
+/// longest time goes, an excluded one only when all are.
+pub const MAX_RECORDS: usize = 4096;
 
 /// Coarse standing derived from a score and the spec thresholds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,6 +167,19 @@ pub struct PeerRecord {
     pub correct: u64,
     /// All observations recorded.
     pub total: u64,
+    /// When the last observation was made, in Unix seconds.
+    pub updated: u64,
+}
+
+impl PeerRecord {
+    /// The record as it counts at `now` (see the module docs).
+    fn at(mut self, now: u64) -> Self {
+        let ended = now.saturating_sub(self.updated) >= EXCLUSION_ENDS.as_secs();
+        if ended && self.score < PROBATION_THRESHOLD {
+            self.score = PROBATION_THRESHOLD;
+        }
+        self
+    }
 }
 
 impl Default for PeerRecord {
@@ -158,15 +188,26 @@ impl Default for PeerRecord {
             score: INITIAL_SCORE,
             correct: 0,
             total: 0,
+            updated: 0,
         }
     }
+}
+
+/// Unix seconds.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// In-memory reputation store. Cheap to share behind an `Arc`.
 #[derive(Debug)]
 pub struct ReputationStore {
+    clock: fn() -> u64,
+    /// Told after every observation.
+    changed: tokio::sync::Notify,
     alpha: f64,
-    records: RwLock<HashMap<(PeerId, PolicyKind), PeerRecord>>,
+    records: RwLock<Records>,
     /// Recent stream stalls per executor ([`ReputationStore::note_stall`]).
     stalls: parking_lot::Mutex<HashMap<PeerId, std::collections::VecDeque<std::time::Instant>>>,
 }
@@ -199,10 +240,50 @@ impl ReputationStore {
             DEFAULT_ALPHA
         };
         Self {
+            clock: unix_now,
+            changed: tokio::sync::Notify::new(),
             alpha,
             records: RwLock::new(HashMap::new()),
             stalls: parking_lot::Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Take the time (Unix seconds) from `clock`, for tests.
+    #[must_use]
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Wait until an observation was recorded after the last call returned.
+    /// For one caller.
+    pub async fn changed(&self) {
+        self.changed.notified().await;
+    }
+
+    /// Every record, in the order of the peer ids.
+    pub fn snapshot(&self) -> Vec<(PeerId, PolicyKind, PeerRecord)> {
+        let mut all: Vec<_> = self
+            .records
+            .read()
+            .iter()
+            .map(|((peer, kind), record)| (*peer, *kind, *record))
+            .collect();
+        all.sort_by_key(|(peer, kind, _)| (*peer, *kind));
+        all
+    }
+
+    /// Put `records` in, where this store has no observation of its own. A
+    /// time in the future becomes now, so that no exclusion lasts longer than
+    /// it should.
+    pub fn restore(&self, records: impl IntoIterator<Item = (PeerId, PolicyKind, PeerRecord)>) {
+        let now = (self.clock)();
+        let mut all = self.records.write();
+        for (peer, kind, mut record) in records {
+            record.updated = record.updated.min(now);
+            all.entry((peer, kind)).or_insert(record);
+        }
+        make_room(&mut all, MAX_RECORDS, now);
     }
 
     /// Note that `peer` stalled a stream at `now`; returns how many stalls
@@ -239,9 +320,10 @@ impl ReputationStore {
     pub fn tier_counts(&self) -> Vec<(PolicyKind, ReputationTier, usize)> {
         let mut counts: std::collections::BTreeMap<(PolicyKind, ReputationTier), usize> =
             std::collections::BTreeMap::new();
+        let now = (self.clock)();
         for ((_, kind), rec) in self.records.read().iter() {
             *counts
-                .entry((*kind, ReputationTier::of(rec.score)))
+                .entry((*kind, ReputationTier::of(rec.at(now).score)))
                 .or_default() += 1;
         }
         let mut out: Vec<_> = counts.into_iter().map(|((k, t), n)| (k, t, n)).collect();
@@ -259,7 +341,7 @@ impl ReputationStore {
         self.records
             .read()
             .get(&(*peer, kind))
-            .copied()
+            .map(|record| record.at((self.clock)()))
             .unwrap_or_default()
     }
 
@@ -295,15 +377,44 @@ impl ReputationStore {
     }
 
     fn observe(&self, peer: &PeerId, kind: PolicyKind, correct: bool) -> f64 {
+        let now = (self.clock)();
         let mut records = self.records.write();
+        if !records.contains_key(&(*peer, kind)) {
+            make_room(&mut records, MAX_RECORDS - 1, now);
+        }
         let rec = records.entry((*peer, kind)).or_default();
+        *rec = PeerRecord {
+            updated: now,
+            ..rec.at(now)
+        };
         let x = if correct { 1.0 } else { 0.0 };
         rec.score = ((1.0 - self.alpha) * rec.score + self.alpha * x).clamp(0.0, 1.0);
         rec.total += 1;
         if correct {
             rec.correct += 1;
         }
-        rec.score
+        let score = rec.score;
+        drop(records);
+        self.changed.notify_one();
+        score
+    }
+}
+
+type Records = HashMap<(PeerId, PolicyKind), PeerRecord>;
+
+/// Forget records until at most `max` are left (see [`MAX_RECORDS`]).
+fn make_room(records: &mut Records, max: usize, now: u64) {
+    let excess = records.len().saturating_sub(max);
+    if excess == 0 {
+        return;
+    }
+    let mut order: Vec<_> = records
+        .iter()
+        .map(|(key, r)| (r.at(now).score < PROBATION_THRESHOLD, r.updated, *key))
+        .collect();
+    order.sort();
+    for (_, _, key) in order.into_iter().take(excess) {
+        records.remove(&key);
     }
 }
 
@@ -421,5 +532,128 @@ mod tests {
             0.0,
             "alpha is clamped to 1"
         );
+    }
+
+    thread_local! {
+        static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(1_000_000) };
+    }
+
+    fn later(secs: u64) {
+        NOW.with(|n| n.set(n.get() + secs));
+    }
+
+    fn timed() -> ReputationStore {
+        ReputationStore::new().with_clock(|| NOW.with(std::cell::Cell::get))
+    }
+
+    /// Whatever the score was, a day later the peer is on probation: a fault
+    /// excludes it again, a success does not make it trusted.
+    #[test]
+    fn an_exclusion_ends_on_probation_after_a_day() {
+        let day = EXCLUSION_ENDS.as_secs();
+        for faults in [3, 60] {
+            for (correct, tier) in [
+                (true, ReputationTier::Probation),
+                (false, ReputationTier::Excluded),
+            ] {
+                let store = timed();
+                let p = peer(1);
+                for _ in 0..faults {
+                    store.penalize(&p, PolicyKind::None, ReputationReason::OversizedOutput);
+                }
+                later(day - 1);
+                assert!(!store.is_eligible(&p, PolicyKind::None));
+                let excluded = |s: &ReputationStore| {
+                    s.tier_counts() == [(PolicyKind::None, ReputationTier::Excluded, 1)]
+                };
+                assert!(excluded(&store));
+                later(1);
+                assert!(store.is_eligible(&p, PolicyKind::None));
+                assert_eq!(store.get(&p, PolicyKind::None), PROBATION_THRESHOLD);
+                assert!(!excluded(&store));
+                store.observe(&p, PolicyKind::None, correct);
+                assert_eq!(store.tier(&p, PolicyKind::None), tier, "{faults} faults");
+            }
+        }
+    }
+
+    #[test]
+    fn records_survive_a_restart_and_a_future_time_becomes_now() {
+        let store = timed();
+        store.record_correct(&peer(1), PolicyKind::None);
+        for _ in 0..3 {
+            store.penalize(
+                &peer(2),
+                PolicyKind::Deterministic,
+                ReputationReason::DisagreedWithQuorum,
+            );
+        }
+        let mut saved = store.snapshot();
+        assert_eq!(saved.len(), 2);
+        let next = timed();
+        next.restore(saved.clone());
+        assert_eq!(next.snapshot(), saved);
+        assert!(!next.is_eligible(&peer(2), PolicyKind::Deterministic));
+
+        for (_, _, record) in &mut saved {
+            record.updated += 1_000_000_000;
+        }
+        let next = timed();
+        next.restore(saved);
+        later(EXCLUSION_ENDS.as_secs());
+        assert!(next.is_eligible(&peer(2), PolicyKind::Deterministic));
+        // What was observed since is not overwritten.
+        let seen = next.record_correct(&peer(1), PolicyKind::None);
+        next.restore([(peer(1), PolicyKind::None, PeerRecord::default())]);
+        assert_eq!(next.record(&peer(1), PolicyKind::None).total, 2);
+        assert_eq!(next.get(&peer(1), PolicyKind::None), seen);
+    }
+
+    /// Many records push out old ones, and those of excluded peers last: a
+    /// peer cannot clear its record by causing many others.
+    #[test]
+    fn the_store_is_bounded_and_keeps_exclusions() {
+        let id = |i: usize| {
+            let mut key = [0u8; 32];
+            key[..8].copy_from_slice(&i.to_le_bytes());
+            PeerId::from_public_key_bytes(&key)
+        };
+        let store = timed();
+        for _ in 0..3 {
+            store.penalize(&id(0), PolicyKind::None, ReputationReason::OversizedOutput);
+        }
+        for i in 1..=MAX_RECORDS + 10 {
+            later(1);
+            store.record_correct(&id(i), PolicyKind::None);
+        }
+        let all = store.snapshot();
+        assert_eq!(all.len(), MAX_RECORDS);
+        assert!(!store.is_eligible(&id(0), PolicyKind::None));
+        assert_eq!(store.record(&id(5), PolicyKind::None).total, 0, "gone");
+        assert_eq!(store.record(&id(4000), PolicyKind::None).total, 1);
+
+        let next = timed();
+        next.restore(all.into_iter().chain((5000..6000).map(|i| {
+            (
+                id(i),
+                PolicyKind::None,
+                PeerRecord {
+                    updated: 1,
+                    ..PeerRecord::default()
+                },
+            )
+        })));
+        assert_eq!(next.snapshot().len(), MAX_RECORDS);
+        assert!(!next.is_eligible(&id(0), PolicyKind::None));
+    }
+
+    #[tokio::test]
+    async fn an_observation_wakes_whoever_saves_the_records() {
+        let store = ReputationStore::new();
+        store.record_correct(&peer(1), PolicyKind::None);
+        store.record_correct(&peer(1), PolicyKind::None);
+        store.changed().await;
+        let again = tokio::time::timeout(std::time::Duration::from_millis(20), store.changed());
+        assert!(again.await.is_err(), "two changes, one wake-up");
     }
 }
