@@ -408,7 +408,11 @@ mod tests {
 
     #[test]
     fn debug_output_names_the_file_and_no_token_id() {
-        let dir = tempfile::tempdir().unwrap();
+        // The directory name holds two of the strings that are searched for.
+        let dir = tempfile::Builder::new()
+            .prefix("222-deadbeef-")
+            .tempdir()
+            .unwrap();
         let path = dir.path().join(REVOCATIONS_FILE);
         let file = RevocationStore::open(&path).unwrap();
         let memory = RevocationStore::new();
@@ -421,11 +425,13 @@ mod tests {
             store.revoke(std::slice::from_ref(&id), &p, "test").unwrap();
             let text = format!("{store:?} {store:#?}");
             assert!(text.contains("RevocationStore"), "{text}");
+            // The path is not searched: it can hold any of these strings.
+            let rest = text.replace(&format!("{path:?}"), "");
             for secret in ["deadbeef", "222", &p.to_hex()] {
-                assert!(!text.contains(secret), "{text}");
+                assert!(!rest.contains(secret), "{text}");
             }
         }
-        assert!(format!("{file:?}").contains(path.to_str().unwrap()));
+        assert!(format!("{file:?}").contains(&format!("{path:?}")));
     }
 
     #[test]
